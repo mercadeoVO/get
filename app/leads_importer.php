@@ -1730,8 +1730,10 @@ try {
     // ── STATS ─────────────────────────────────────────────────
     if ($action === 'stats') {
         $db      = getDB();
+        // total_nuevos: leads que existen hoy (no la suma de filas_ins, que es la foto de cada importación
+        // y no baja si después se borran leads).
         $row     = $db->query("SELECT
-                        COALESCE(SUM(filas_ins), 0) AS total_nuevos,
+                        (SELECT COUNT(*) FROM import_log_leads) AS total_nuevos,
                         COALESCE(SUM(filas_dup), 0) AS total_dup,
                         COALESCE(SUM(filas_err), 0) AS total_err,
                         COUNT(*)                    AS total_imps

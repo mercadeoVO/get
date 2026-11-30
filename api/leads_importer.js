@@ -27,7 +27,8 @@ const ACCIONES = {
   },
 
   async stats() {
-    const row = await queryOne(`SELECT COALESCE(SUM(filas_ins),0) AS total_nuevos, COALESCE(SUM(filas_dup),0) AS total_dup,
+    // total_nuevos: leads que existen hoy (filas_ins es la foto de cada importación y no baja al borrar leads)
+    const row = await queryOne(`SELECT (SELECT COUNT(*) FROM ${T}.import_log_leads) AS total_nuevos, COALESCE(SUM(filas_dup),0) AS total_dup,
         COALESCE(SUM(filas_err),0) AS total_err, COUNT(*) AS total_imps FROM ${T}.import_log`);
     const ult = await queryOne(`SELECT archivo, importado_en, filas_ins FROM ${T}.import_log ORDER BY id DESC LIMIT 1`);
     return {
