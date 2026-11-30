@@ -16,7 +16,12 @@ my.execute(r"""select k.table_schema,k.table_name,k.constraint_name,group_concat
   where k.table_schema in ('c98_get','c98_geo') and k.table_name not like '%bkp%' and k.table_name not like 'bak\_%'
   group by 1,2,3,5,6,8,9 order by 1,2,3""")
 ok = bad = 0
+# FK hacia import_log_leads_respuestas.id: en Supabase esa tabla va sin PK (ver copy_datos.SIN_PK).
+OMITIR = {"fk_rt_respuesta"}
 for s, t, name, cols, rs, rt, rcols, dele, upd in my.fetchall():
+    if name in OMITIR:
+        pc.execute(f'alter table {s}."{t}" drop constraint if exists "{name}"')
+        print(f"omitida {s}.{t}.{name} (sin PK en Supabase)"); continue
     c = ",".join('"%s"' % x for x in cols.split(","))
     rc = ",".join('"%s"' % x for x in rcols.split(","))
     pc.execute(f'alter table {s}."{t}" drop constraint if exists "{name}"')

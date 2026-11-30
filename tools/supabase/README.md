@@ -24,6 +24,12 @@ Se ejecutan desde la raíz del repo, p. ej. `python tools/supabase/copy_datos.py
    **Cuidado:** vuelve a crear (DROP + CREATE) cada tabla que copia, solo en Supabase.
 2. `indices_vistas.py` — índices (incluido GiST sobre `geo_geometry.geom`) y las vistas `v_import_resumen` y `v_participacion_historica`. Es idempotente.
 3. `claves_foraneas.py` — las 19 claves foráneas, con las mismas reglas ON DELETE/UPDATE que en MariaDB. Es idempotente.
+4. `simplificar_geometrias.py` — **obligatorio si se copió `c98_geo`**. Simplifica en Supabase los polígonos `high` de municipio, subregión, departamento y región (tolerancia 0.0002° ≈ 22 m): `geo_geometry` pasa de ~193 MB a ~45 MB. Barrio, comuna y zona quedan intactos. El detalle completo sigue en la MariaDB local. `--medir` solo informa; `--respaldo archivo` guarda las filas antes de vaciar la tabla y `--cargar archivo` las recarga.
+
+Para caber en el plan Free (500 MB), Supabase lleva menos índices que MariaDB (la web solo lee):
+- `indices_vistas.py` omite los índices no únicos que son prefijo de otro (p. ej. `idx_resp_lead`) y los que solo usa el importador para deduplicar (`import_log_leads.idx_email`, `uk_meta_lead_id`).
+- `copy_datos.py` crea `import_log_leads_respuestas` sin PK sobre `id` (`SIN_PK`); por eso `claves_foraneas.py` omite `fk_rt_respuesta`.
+- `ajustes_espacio.py` quita esos mismos objetos en una base copiada con versiones anteriores de los scripts. Es idempotente.
 
 ## Qué se omite a propósito
 
@@ -35,8 +41,8 @@ Se ejecutan desde la raíz del repo, p. ej. `python tools/supabase/copy_datos.py
 ## Diferencias a recordar
 
 - MariaDB compara texto sin distinguir mayúsculas; Postgres sí. Usa `ILIKE` o `lower()`.
-- La copia es una foto: los datos locales siguen cambiando. Para refrescar, `copy_datos.py --reset` y luego los otros dos scripts.
-- Tamaño al 2026-11-17: ~345 MB de 500 MB del plan Free.
+- La copia es una foto: los datos locales siguen cambiando. Para refrescar los datos de leads basta `copy_datos.py --only c98_get` y luego `indices_vistas.py` y `claves_foraneas.py` (no hace falta `--reset`, que además borraría las tablas propias de la web como `usuarios` y `accesos_log`).
+- Tamaño al 2026-11-17: ~345 MB de 500 MB del plan Free. Al 2026-11-26, con 358 mil leads y 2 M de respuestas, la copia completa sin simplificar geometrías ocuparía ~615 MB: por eso el paso 4.
 
 ## Migraciones SQL
 

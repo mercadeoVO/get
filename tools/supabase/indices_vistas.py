@@ -14,9 +14,31 @@ my.execute(r"""select table_schema,table_name,index_name,non_unique,index_type,
   where table_schema in ('c98_get','c98_geo') and index_name<>'PRIMARY'
     and table_name not like '%bkp%' and table_name not like 'bak\_%'
   group by 1,2,3,4,5 order by 1,2,3""")
-for s, t, idx, nonuniq, itype, cols in my.fetchall():
+indices = my.fetchall()
+my.execute(r"""select table_schema,table_name,group_concat(column_name order by seq_in_index)
+  from information_schema.statistics where table_schema in ('c98_get','c98_geo') and index_name='PRIMARY'
+  group by 1,2""")
+# Columnas de cada índice (incluida la PK) por tabla, para detectar índices redundantes
+cols_por_tabla = {}
+for s, t, cols in my.fetchall():
+    cols_por_tabla.setdefault((s, t), []).append(cols.split(","))
+for s, t, idx, nonuniq, itype, cols in indices:
+    cols_por_tabla.setdefault((s, t), []).append(cols.split(","))
+# Índices que solo usa el importador local para deduplicar; la web solo lee y no busca por ellos.
+SOLO_LOCAL = {("c98_get", "import_log_leads", "idx_email"), ("c98_get", "import_log_leads", "uk_meta_lead_id")}
+for s, t, idx, nonuniq, itype, cols in indices:
+    if (s, t, idx) in SOLO_LOCAL:
+        pc.execute(f'drop index if exists {s}."{t}_{idx}"')
+        print(f"omitido (solo importador) {s}.{t}.{idx}"); continue
     if itype == "FULLTEXT":
         print(f"omitido FULLTEXT {s}.{t}.{idx}"); continue
+    # Índice no único cuyas columnas son el prefijo de otro índice más largo: en Postgres ese otro ya
+    # sirve para las mismas búsquedas. Se omite para ahorrar espacio (plan Free: 500 MB).
+    c = cols.split(",")
+    if nonuniq and any(len(o) > len(c) and o[:len(c)] == c for o in cols_por_tabla[(s, t)]):
+        name = f"{t}_{idx}"[:60]
+        pc.execute(f'drop index if exists {s}."{name}"')
+        print(f"omitido redundante {s}.{t}.{idx}"); continue
     name = f"{t}_{idx}"[:60]
     colsql = ",".join('"%s"' % c for c in cols.split(","))
     t0 = time.time()

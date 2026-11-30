@@ -19,6 +19,9 @@ from conexion import conectar_mysql, conectar_pg
 
 SCHEMAS = ["c98_get", "c98_geo"]
 SKIP = re.compile(r"(bkp|^bak_)", re.I)
+# Tablas que en Supabase van sin PK para ahorrar espacio (plan Free): la web solo lee y nunca busca
+# por su `id`; la unicidad real la da otro índice. Ver ajustes_espacio.py.
+SIN_PK = {("c98_get", "import_log_leads_respuestas")}
 CHUNK = 5000
 
 
@@ -113,7 +116,7 @@ def main():
                 if nullable == "NO":
                     d += " not null"
                 defs.append(d)
-            if pk:
+            if pk and (schema, t) not in SIN_PK:
                 defs.append("primary key (" + ",".join(q(c) for c in pk) + ")")
             pc.execute(f"drop table if exists {schema}.{q(t)} cascade")
             pc.execute(f"create table {schema}.{q(t)} (\n  " + ",\n  ".join(defs) + "\n)")
