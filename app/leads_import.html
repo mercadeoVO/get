@@ -1367,7 +1367,9 @@ let _s35ElectoralCols = [];    // [{sheetName, col, field, label, values:[]}]
 function normStr(s){
   return String(s||'').toLowerCase()
     .normalize('NFD').replace(/[̀-ͯ]/g,'')
-    .replace(/[^a-z0-9\s]/g,'').trim();
+    // «roy_barreras», «juan-carlos.pinzon»: los separadores cuentan como espacio, no se pegan las palabras
+    .replace(/[_\-.\/]+/g,' ')
+    .replace(/[^a-z0-9\s]/g,'').replace(/\s+/g,' ').trim();
 }
 
 // Intenta encontrar candidato en dim_candidato cuyo nombre coincida con `value`
@@ -1380,10 +1382,19 @@ function autoMatchCandidato(value, candidatos){
   // Contiene el valor completo o viceversa
   m = candidatos.find(c => { const cn=normStr(c.nombre); return cn.includes(vn)||vn.includes(cn); });
   if(m) return m;
-  // Coincide alguna palabra ≥4 chars
-  const words = vn.split(/\s+/).filter(w=>w.length>=4);
-  m = candidatos.find(c => { const cn=normStr(c.nombre); return words.some(w=>cn.includes(w)); });
-  return m || null;
+  // Por palabras: gana el candidato con más palabras del valor (≥3 letras) en su nombre.
+  // Con dos o más palabras exige al menos dos coincidencias y que la última (el apellido) esté,
+  // para que «juan carlos pinzón» no caiga en «Juan Carlos de la Cuesta».
+  const words = vn.split(' ').filter(w=>w.length>=3 && !['del','las','los'].includes(w));
+  const apellido = words.length>=2 ? words[words.length-1] : null;
+  let best=null, bestN=0;
+  for(const c of candidatos){
+    const cw = new Set(normStr(c.nombre).split(' '));
+    if(apellido && !cw.has(apellido)) continue;
+    const n = words.filter(w=>cw.has(w)).length;
+    if(n>bestN){ best=c; bestN=n; }
+  }
+  return bestN >= Math.min(2, words.length) && bestN>0 ? best : null;
 }
 
 // Campos donde el candidato se identifica por el ENCABEZADO de la pregunta
