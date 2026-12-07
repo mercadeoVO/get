@@ -1,5 +1,7 @@
 # Copia de GET a Supabase
 
+> Desde el 2026-12-07 el proyecto está en un plan **Pro** (8 GB de base). Las notas sobre el límite de 500 MB del plan Free explican por qué se recortaron geometrías e índices; ya no son una restricción. Tamaño ese día: 676 MB (707 mil leads, 3,5 M de respuestas).
+
 Copia **a Supabase** (Postgres) las bases locales `C98_GET` y `c98_geo`. La MariaDB local solo se lee; nunca se modifica.
 
 ## Conexión
