@@ -64,3 +64,11 @@ node tools/supabase/cache_dims.mjs
 ```
 
 Tarda unos 4 minutos. Si se omite, la primera persona que abra cada pantalla paga ese tiempo (y puede ver un error por tiempo agotado).
+
+## Sincronización automática tras importar
+
+Con `SUPABASE_AUTOSYNC` en `true` (y `SUPABASE_SYNC_PYTHON` con la ruta de python) en `app/config_local.php`
+—archivo no versionado, solo en el equipo que importa—, cada importación que inserte registros nuevos lanza
+en segundo plano `sync_post_import.py`: copia los datos (sin `--reset`), índices y vistas, claves, y recalcula la
+caché de la web. Si llega otra importación durante la sincronización, se repite una vez al terminar.
+Avance y errores: `tools/supabase/sync_post_import.log`. Tarda unos 10–15 minutos.

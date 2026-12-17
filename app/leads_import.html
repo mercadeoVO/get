@@ -2318,6 +2318,7 @@ document.getElementById('btn-confirm').addEventListener('click', async()=>{
 
 function renderImportResults(d){
   const res=d.results||[];
+  const syncMsg=d.sync_supabase==='iniciada'?`<p style="color:var(--muted);font-size:12px;margin:8px 0;">☁ La nube (Supabase) se está actualizando sola con estos registros; tarda unos 10–15 minutos. Avance en tools/supabase/sync_post_import.log.</p>`:'';
   const totProc   = res.reduce((s,r)=>s+(r.procesadas||0),0);
   const totIns    = res.reduce((s,r)=>s+(r.insertadas||0),0);
   const totDupFile= res.reduce((s,r)=>s+(r.dup_file||0),0);
@@ -2369,6 +2370,7 @@ function renderImportResults(d){
 
   document.getElementById('appr-result').innerHTML=`
     <div class="sep"></div>
+    ${syncMsg}
     <div class="stats-row" style="margin-bottom:16px;">
       <div class="stat-box stat-blue"><div class="val">${totProc}</div><div class="lbl">Filas leídas</div></div>
       <div class="stat-box stat-green"><div class="val">${totIns}</div><div class="lbl">Nuevos leads</div></div>

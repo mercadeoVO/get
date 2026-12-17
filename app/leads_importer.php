@@ -283,6 +283,29 @@ function clasificarTemaAuto(string $pregLower, array $temaKeywords): array {
     return $matches;
 }
 
+/**
+ * Lanza en segundo plano la sincronización con Supabase (copiar datos, índices, claves y caché de la web).
+ * Solo si SUPABASE_AUTOSYNC está en true (app/config_local.php, no versionado) y existe .env.supabase.
+ * No espera ni bloquea la importación; el avance queda en tools/supabase/sync_post_import.log.
+ * @return string 'iniciada' | 'desactivada' | 'no_disponible'
+ */
+function lanzarSyncSupabase(): string {
+    if (!defined('SUPABASE_AUTOSYNC') || !SUPABASE_AUTOSYNC) return 'desactivada';
+    $raiz = dirname(__DIR__);
+    $script = $raiz . '/tools/supabase/sync_post_import.py';
+    if (!is_file($script) || !is_file($raiz . '/.env.supabase')) return 'no_disponible';
+    $py = defined('SUPABASE_SYNC_PYTHON') ? SUPABASE_SYNC_PYTHON : 'python';
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $cmd = 'start "" /B "' . $py . '" "' . $script . '" > NUL 2>&1';
+    } else {
+        $cmd = '"' . $py . '" "' . $script . '" > /dev/null 2>&1 &';
+    }
+    $h = @popen($cmd, 'r');
+    if ($h === false) return 'no_disponible';
+    pclose($h);
+    return 'iniciada';
+}
+
 const STOPWORDS_ES = ['que','de','la','el','los','las','un','una','unos','unas','y','o','a',
     'en','su','sus','se','le','les','es','son','del','al','con','por','para','usted','ha',
     'como','qué','cuál','cuáles','cuál','cómo','tan','más','muy','este','esta','estos','estas',
@@ -3037,7 +3060,11 @@ try {
 
         // Pesos de estimación por subregión: se recalculan con los leads (con municipio) ya guardados
         try { recalcPesosEstimacion($db); } catch (\Exception $e) { /* no bloquear la importación */ }
-        jsonOut(['ok' => true, 'results' => $allResults]);
+        // Si entró algún registro nuevo, la nube se actualiza sola (en segundo plano).
+        $huboNuevos = false;
+        foreach ($allResults as $r) { if (!empty($r['ok']) && (int)($r['insertadas'] ?? 0) > 0) { $huboNuevos = true; break; } }
+        $sync = $huboNuevos ? lanzarSyncSupabase() : 'sin_cambios';
+        jsonOut(['ok' => true, 'results' => $allResults, 'sync_supabase' => $sync]);
     } // end if ($action === 'import')
 
     // ── Enriquecer leads existentes ──────────────────────────────────────────
