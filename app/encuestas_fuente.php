@@ -197,6 +197,20 @@ function fuenteAsegurarTabla(PDO $db): void
  *  vuelven a abrir, así que las revisiones siguientes son rápidas. */
 function fuenteEscanear(PDO $db, ?FuenteEncuestas $fuente = null): array
 {
+    // Una sola revisión a la vez: dos recorridos simultáneos (doble clic, reintento) insertan las mismas
+    // filas y MariaDB aborta ambos con «Deadlock found». El candado se libera al terminar o al cerrarse la conexión.
+    if (!(int)$db->query("SELECT GET_LOCK('c98_fuente_escaneo', 0)")->fetchColumn()) {
+        throw new RuntimeException('Ya hay una revisión de la fuente en curso. Espera a que termine (puede tardar varios minutos) y vuelve a pulsar «Revisar».');
+    }
+    try {
+        return fuenteEscanearInterno($db, $fuente);
+    } finally {
+        $db->query("SELECT RELEASE_LOCK('c98_fuente_escaneo')")->fetchColumn();
+    }
+}
+
+function fuenteEscanearInterno(PDO $db, ?FuenteEncuestas $fuente = null): array
+{
     @set_time_limit(0);
     ignore_user_abort(true);   // si el navegador/Apache corta la espera, la caché se termina de llenar igual
     fuenteAsegurarTabla($db);
