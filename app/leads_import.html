@@ -2673,7 +2673,12 @@ function resetAll(){
   const err=document.getElementById('s1-err');
   err.innerHTML='<div class="alert alert-info">Trayendo el archivo desde Drive…</div>';
   try{
-    const d=await fetch('drive_scan.php?action=traer',{method:'POST',body:new URLSearchParams({file_id:id})}).then(r=>r.json());
+    const resp=await fetch('drive_scan.php?action=traer',{method:'POST',body:new URLSearchParams({file_id:id})});
+    const raw=await resp.text();
+    let d; try{ d=JSON.parse(raw); }catch{
+      // Respuesta que no es JSON (p. ej. «Forbidden» de un proxy o del servidor): se muestra tal cual para poder diagnosticarla
+      throw new Error(`El servidor respondió ${resp.status} ${resp.statusText} en vez de JSON: «${raw.replace(/\s+/g,' ').slice(0,160)}». Reintenta; si persiste, avisa con este texto.`);
+    }
     if(!d.ok) throw new Error(d.error||'No se pudo traer el archivo');
     state.file={name:d.archivo,size:d.size};
     state.tempId=d.temp_id; state.sheets=d.sheets; state.importedSheets={};
