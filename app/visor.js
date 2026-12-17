@@ -8,7 +8,9 @@
     ['importar',     'Importar',     'leads_import.html'],
     ['drive',        'Drive',        'drive_scan.html'],
     ['temas',        'Temas pendientes', 'leads_temas_pendientes.html'],
-    ['geografia',    'Geografía',    'c98geo_dashboard.html']
+    ['geografia',    'Geografía',    'c98geo_dashboard.html'],
+    // Enlace externo (artefacto de análisis en claude.ai): se abre en otra pestaña
+    ['get-analisis', 'GET-ANALISIS', 'https://claude.ai/artifact/MP8ZfecjZiihykXVPvx2ea#panorama-all-all-pais', true]
   ];
   var KEY = 'visor-theme';
   var root = document.documentElement;
@@ -42,7 +44,7 @@
     if (!host) return;
     var page = host.dataset.page, refresh = host.dataset.refresh;
     var links = PAGES.map(function(p){
-      return '<a class="v-link" href="'+p[2]+'"'+(p[0]===page?' aria-current="page"':'')+'>'+p[1]+'</a>';
+      return '<a class="v-link" href="'+p[2]+'"'+(p[0]===page?' aria-current="page"':'')+(p[3]?' target="_blank" rel="noopener noreferrer"':'')+'>'+p[1]+'</a>';
     }).join('');
     host.className = 'v-nav';
     host.innerHTML =

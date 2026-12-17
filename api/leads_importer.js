@@ -20,6 +20,94 @@ function filtrosDe(body) {
   return Object.keys(b).length ? b : {};
 }
 
+// Ejecuta tareas (funciones que devuelven promesas) de a `n` y devuelve los resultados en orden.
+async function enLotes(tareas, n = 2) {
+  const out = new Array(tareas.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, tareas.length) }, async () => {
+    while (i < tareas.length) { const k = i++; out[k] = await tareas[k](); }
+  }));
+  return out;
+}
+
+// Los catálogos del constructor de consultas (segment_dims) recorren la tabla de leads varias veces: en Supabase
+// pueden tardar decenas de segundos. Cambian solo al importar o reclasificar, así que se guardan ya calculados.
+// «version» cambia con cada importación o cambio de clasificación; si no coincide, se recalcula y se vuelve a guardar.
+const CACHE_DDL = `CREATE TABLE IF NOT EXISTS ${T}.cache_dims (
+  clave text PRIMARY KEY, version text NOT NULL, payload jsonb NOT NULL, calculado_en timestamptz NOT NULL DEFAULT now())`;
+async function versionDims() {
+  const r = await queryOne(`SELECT (SELECT COALESCE(MAX(id),0) FROM ${T}.import_log) AS a,
+      (SELECT COUNT(*) FROM ${T}.import_log) AS b,
+      (SELECT COUNT(*) FROM ${T}.import_log_leads_preguntas) AS c,
+      (SELECT COUNT(*) FROM ${T}.pregunta_tema) AS d,
+      (SELECT COUNT(*) FROM ${T}.dim_tema) AS e`);
+  return `${r.a}:${r.b}:${r.c}:${r.d}:${r.e}`;
+}
+export async function guardarSegmentDims(forzar = false) {
+  await query(CACHE_DDL);
+  const version = await versionDims();
+  if (!forzar) {
+    const c = await queryOne(`SELECT payload FROM ${T}.cache_dims WHERE clave = 'segment_dims' AND version = $1`, [version]);
+    if (c) return c.payload;
+  }
+  const payload = await calcularSegmentDims();
+  await query(`INSERT INTO ${T}.cache_dims (clave, version, payload) VALUES ('segment_dims', $1, $2::jsonb)
+      ON CONFLICT (clave) DO UPDATE SET version = EXCLUDED.version, payload = EXCLUDED.payload, calculado_en = now()`,
+    [version, JSON.stringify(payload)]);
+  return payload;
+}
+
+export async function calcularSegmentDims() {
+  const T_ = `${T}.import_log_leads`;
+  const cat = (col, order, limit) =>
+    catQuery({ col, from: T_, where: `WHERE ${col} IS NOT NULL AND ${col}::text <> ''`, order, limit });
+  const defs = {
+    sexo: cat('sexo'),
+    rango_edad: cat('rango_edad', ORDEN_EDAD),
+    estrato: catQuery({ col: 'estrato', from: T_, where: 'WHERE estrato IS NOT NULL', order: 'val ASC' }),
+    platform: cat('platform'),
+    afiliacion_politica: cat('afiliacion_politica', 'cnt DESC', 'LIMIT 40'),
+    nivel_educativo: cat('nivel_educativo', 'cnt DESC', 'LIMIT 40'),
+  };
+  // Con pocas conexiones y tablas que no caben en memoria, lanzar todo a la vez hace que las consultas se
+  // esperen entre sí y agoten el tiempo de conexión: se ejecutan de a 2.
+  const [cats, total, imports, regiones, departamentos, preguntas, temas] = await enLotes([
+    () => Promise.all(Object.entries(defs).map(async ([k, s]) => [k, N(await query(s))])),
+    () => queryOne(`SELECT COUNT(*) AS n FROM ${T_}`),
+    () => query(`SELECT il.id, il.archivo, il.importado_en::date AS fecha, COUNT(l.id_lead) AS leads
+           FROM ${T}.import_log il LEFT JOIN ${T_} l ON l.import_id = il.id GROUP BY il.id ORDER BY il.id DESC LIMIT 200`),
+    () => query(`SELECT id, nombre FROM ${G}.dim_region ORDER BY nombre`),
+    () => query(`SELECT id, nombre, id_region FROM ${G}.dim_departamento ORDER BY nombre`),
+    () => query(`SELECT * FROM (
+             SELECT DISTINCT ON (p.id) p.id, p.pregunta, p.es_electoral, dt.dominio, dt.tema, dt.subtema, dt.codigo,
+                    (SELECT COUNT(*) FROM ${T}.import_log_leads_respuestas r WHERE r.pregunta_id = p.id) AS n
+             FROM ${T}.import_log_leads_preguntas p
+             LEFT JOIN ${T}.pregunta_tema pt ON pt.pregunta_id = p.id
+             LEFT JOIN ${T}.dim_tema dt ON dt.id = pt.tema_id
+             ORDER BY p.id, dt.codigo) x
+           WHERE n > 0 ORDER BY (codigo IS NULL), codigo, n DESC`),
+    () => query(`SELECT dt.id, dt.dominio, dt.tema, dt.subtema, dt.codigo, COUNT(DISTINCT r.lead_id) AS n
+           FROM ${T}.dim_tema dt
+           LEFT JOIN ${T}.pregunta_tema pt ON pt.tema_id = dt.id
+           LEFT JOIN ${T}.import_log_leads_respuestas r ON r.pregunta_id = pt.pregunta_id
+           GROUP BY dt.id ORDER BY dt.codigo`),
+  ]);
+  return {
+    ok: true, ...Object.fromEntries(cats),
+    total_leads: Number(total.n),
+    imports: imports.map((r) => ({ id: Number(r.id), archivo: r.archivo, fecha: r.fecha, leads: Number(r.leads) })),
+    regiones: regiones.map((r) => ({ id: Number(r.id), nombre: r.nombre })),
+    departamentos: departamentos.map((r) => ({ id: r.id, nombre: r.nombre, id_region: Number(r.id_region) })),
+    preguntas: preguntas.map((r) => ({
+      id: Number(r.id), pregunta: r.pregunta, dominio: r.dominio, tema: r.tema, subtema: r.subtema,
+      codigo: r.codigo, es_electoral: Number(r.es_electoral), n: Number(r.n),
+    })),
+    temas: temas.map((r) => ({
+      id: Number(r.id), dominio: r.dominio, tema: r.tema, subtema: r.subtema, codigo: r.codigo, n: Number(r.n),
+    })),
+  };
+}
+
 const ACCIONES = {
   async check() {
     const r = await queryOne(`SELECT COUNT(*) AS n FROM ${G}.dim_municipio`);
@@ -156,54 +244,7 @@ const ACCIONES = {
     };
   },
 
-  async segment_dims() {
-    const T_ = `${T}.import_log_leads`;
-    const cat = (col, order, limit) =>
-      catQuery({ col, from: T_, where: `WHERE ${col} IS NOT NULL AND ${col}::text <> ''`, order, limit });
-    const defs = {
-      sexo: cat('sexo'),
-      rango_edad: cat('rango_edad', ORDEN_EDAD),
-      estrato: catQuery({ col: 'estrato', from: T_, where: 'WHERE estrato IS NOT NULL', order: 'val ASC' }),
-      platform: cat('platform'),
-      afiliacion_politica: cat('afiliacion_politica', 'cnt DESC', 'LIMIT 40'),
-      nivel_educativo: cat('nivel_educativo', 'cnt DESC', 'LIMIT 40'),
-    };
-    const [cats, total, imports, regiones, departamentos, preguntas, temas] = await Promise.all([
-      Promise.all(Object.entries(defs).map(async ([k, s]) => [k, N(await query(s))])),
-      queryOne(`SELECT COUNT(*) AS n FROM ${T_}`),
-      query(`SELECT il.id, il.archivo, il.importado_en::date AS fecha, COUNT(l.id_lead) AS leads
-             FROM ${T}.import_log il LEFT JOIN ${T_} l ON l.import_id = il.id GROUP BY il.id ORDER BY il.id DESC LIMIT 200`),
-      query(`SELECT id, nombre FROM ${G}.dim_region ORDER BY nombre`),
-      query(`SELECT id, nombre, id_region FROM ${G}.dim_departamento ORDER BY nombre`),
-      query(`SELECT * FROM (
-               SELECT DISTINCT ON (p.id) p.id, p.pregunta, p.es_electoral, dt.dominio, dt.tema, dt.subtema, dt.codigo,
-                      (SELECT COUNT(*) FROM ${T}.import_log_leads_respuestas r WHERE r.pregunta_id = p.id) AS n
-               FROM ${T}.import_log_leads_preguntas p
-               LEFT JOIN ${T}.pregunta_tema pt ON pt.pregunta_id = p.id
-               LEFT JOIN ${T}.dim_tema dt ON dt.id = pt.tema_id
-               ORDER BY p.id, dt.codigo) x
-             WHERE n > 0 ORDER BY (codigo IS NULL), codigo, n DESC`),
-      query(`SELECT dt.id, dt.dominio, dt.tema, dt.subtema, dt.codigo, COUNT(DISTINCT r.lead_id) AS n
-             FROM ${T}.dim_tema dt
-             LEFT JOIN ${T}.pregunta_tema pt ON pt.tema_id = dt.id
-             LEFT JOIN ${T}.import_log_leads_respuestas r ON r.pregunta_id = pt.pregunta_id
-             GROUP BY dt.id ORDER BY dt.codigo`),
-    ]);
-    return {
-      ok: true, ...Object.fromEntries(cats),
-      total_leads: Number(total.n),
-      imports: imports.map((r) => ({ id: Number(r.id), archivo: r.archivo, fecha: r.fecha, leads: Number(r.leads) })),
-      regiones: regiones.map((r) => ({ id: Number(r.id), nombre: r.nombre })),
-      departamentos: departamentos.map((r) => ({ id: r.id, nombre: r.nombre, id_region: Number(r.id_region) })),
-      preguntas: preguntas.map((r) => ({
-        id: Number(r.id), pregunta: r.pregunta, dominio: r.dominio, tema: r.tema, subtema: r.subtema,
-        codigo: r.codigo, es_electoral: Number(r.es_electoral), n: Number(r.n),
-      })),
-      temas: temas.map((r) => ({
-        id: Number(r.id), dominio: r.dominio, tema: r.tema, subtema: r.subtema, codigo: r.codigo, n: Number(r.n),
-      })),
-    };
-  },
+  async segment_dims() { return await guardarSegmentDims(); },
 
   async segmentar({ body }) {
     const filtros = filtrosDe(body);
