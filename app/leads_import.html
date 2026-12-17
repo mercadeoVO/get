@@ -62,6 +62,9 @@ body{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,san
 .sheet-card.checked{border-color:var(--accent);background:rgba(59,130,246,.08);}
 .sheet-card.sheet-card-dup{border-color:#854d0e;background:rgba(133,77,14,.07);}
 .sheet-card.sheet-card-dup.checked{border-color:var(--accent);background:rgba(59,130,246,.08);}
+.sheet-card.sheet-card-nuevos{border-color:#16a34a;background:rgba(34,197,94,.12);}
+.sheet-card.sheet-card-nuevos.checked{border-color:var(--accent);background:rgba(59,130,246,.08);}
+.sheet-card.sheet-card-aldia{border-color:var(--border);background:transparent;opacity:.8;}
 .sheet-card input[type=checkbox]{position:absolute;top:10px;right:10px;width:16px;height:16px;cursor:pointer;accent-color:var(--accent);}
 .sheet-card.sheet-card-invalid{cursor:not-allowed;opacity:.6;border-style:dashed;background:transparent;}
 .sheet-card.sheet-card-invalid:hover{border-color:var(--border);}
@@ -177,7 +180,7 @@ code{font-family:'Courier New',monospace;background:rgba(0,0,0,.3);padding:1px 5
 .elect-icon{font-size:13px;vertical-align:middle;}
   .btn-ic{padding:6px;display:inline-flex;align-items:center;justify-content:center;line-height:0;}
 </style>
-<link rel="stylesheet" href="visor.css?v=33">
+<link rel="stylesheet" href="visor.css?v=34">
 <script src="visor.js?v=13"></script>
 <script>const ic = V.icon;</script>
 </head>
@@ -702,7 +705,7 @@ document.getElementById('btn-upload').addEventListener('click',async()=>{
 function pistaNuevos(sh,imp,i){
   const proc=Number(imp.filas_proc||0), filas=Number(sh.rows||0);
   const pista=proc && filas>proc
-    ? `<div style="font-size:11px;color:var(--orange);margin-top:4px;">⚠ ${(filas-proc).toLocaleString()} filas más que en la última carga</div>` : '';
+    ? `<div id="pista-${i}" style="font-size:11px;color:var(--orange);margin-top:4px;">⚠ ${(filas-proc).toLocaleString()} filas más que en la última carga</div>` : '';
   return pista+`<div id="nuevos-${i}" style="margin-top:4px;font-size:11px;"><button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="event.stopPropagation();verificarNuevos(${i})">Verificar registros nuevos</button></div>`;
 }
 async function verificarNuevos(i){
@@ -712,9 +715,13 @@ async function verificarNuevos(i){
     const fd=new FormData(); fd.append('temp_id',state.tempId); fd.append('sheet',sh.name);
     const d=await fetch(API+'?action=hoja_nuevos',{method:'POST',body:fd}).then(r=>r.json());
     if(!d.ok) throw new Error(d.error||'Error desconocido');
+    // Color de la tarjeta: verde = trae registros nuevos; apagada = al día
+    const card=document.getElementById('shcard-'+i), pista=document.getElementById('pista-'+i);
+    if(card){ card.classList.toggle('sheet-card-nuevos',d.nuevos>0); card.classList.toggle('sheet-card-aldia',d.nuevos===0); }
+    if(pista&&d.nuevos===0) pista.remove();
     const extra=d.sin_id?` · ${d.sin_id.toLocaleString()} filas sin id`:'';
     box.innerHTML=d.nuevos>0
-      ? `<span style="color:var(--orange);font-weight:700;">${d.nuevos.toLocaleString()} registros nuevos</span> <span style="color:var(--muted)">de ${d.con_id.toLocaleString()} (${d.existentes.toLocaleString()} ya están${extra}). Marca la hoja para importarlos.</span>`
+      ? `<span style="color:#16a34a;font-weight:700;">✔ ${d.nuevos.toLocaleString()} registros nuevos</span> <span style="color:var(--muted)">de ${d.con_id.toLocaleString()} (${d.existentes.toLocaleString()} ya están${extra}). Marca la hoja para importarlos.</span>`
       : `<span style="color:var(--green);">Sin registros nuevos</span> <span style="color:var(--muted)">(los ${d.con_id.toLocaleString()} ya están${extra})</span>`;
   }catch(e){ box.innerHTML=`<span style="color:var(--red)">Error: ${h(e.message)}</span>`; }
 }
@@ -735,7 +742,7 @@ function renderSheetSelector(){
     const imp=state.importedSheets[sh.name];
     const bad=sh.valid===false;
     const fecha=imp ? (imp.ultima_carga||'').replace('T',' ').substring(0,10) : '';
-    return `<div class="sheet-card${imp?' sheet-card-dup':''}${bad?' sheet-card-invalid':''}" id="shcard-${i}" onclick="toggleSheet(${i})"${bad?` title="${h(sh.reason||'Hoja no válida')}"`:''}>
+    return `<div class="sheet-card${imp?' sheet-card-dup':''}${imp&&!bad&&Number(imp.filas_proc||0)&&Number(sh.rows||0)>Number(imp.filas_proc)?' sheet-card-nuevos':''}${bad?' sheet-card-invalid':''}" id="shcard-${i}" onclick="toggleSheet(${i})"${bad?` title="${h(sh.reason||'Hoja no válida')}"`:''}>
       <input type="checkbox" id="shchk-${i}" onclick="event.stopPropagation();toggleSheet(${i})"${bad?' disabled':''}>
       <div class="sheet-name">${h(sh.name)}</div>
       <div class="sheet-meta">${(sh.rows||0).toLocaleString()} filas &nbsp;·&nbsp; ${sh.cols||0} col</div>
