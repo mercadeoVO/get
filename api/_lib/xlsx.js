@@ -302,7 +302,10 @@ export async function leerFilas(buffer, hoja, desde = 0, cantidad = Infinity) {
     uz.register(UnzipInflate);
     try {
       const u8 = new Uint8Array(buffer);
-      for (let o = 0; o < u8.length; o += 1 << 20) uz.push(u8.subarray(o, Math.min(o + (1 << 20), u8.length)), o + (1 << 20) >= u8.length);
+      for (let o = 0; o < u8.length; o += 1 << 20) {
+        if (fin() && hayMas) { ok(); return; }   // ya está el lote y se vio que hay más filas: no hace falta descomprimir el resto
+        uz.push(u8.subarray(o, Math.min(o + (1 << 20), u8.length)), o + (1 << 20) >= u8.length);
+      }
     } catch (e) { fallo(e); }
   });
   if (!encabezados) throw new Error(`La hoja «${hoja}» está vacía.`);

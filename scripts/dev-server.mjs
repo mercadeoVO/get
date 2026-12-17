@@ -37,9 +37,11 @@ http.createServer(async (req, res) => {
     const file = join(raiz, path + '.js');
     if (!existsSync(file)) { res.statusCode = 404; return res.end('no existe'); }
     req.query = Object.fromEntries(u.searchParams);
-    const raw = req.method === 'GET' ? '' : await readBody(req);
     const ct = req.headers['content-type'] || '';
-    req.body = raw ? (ct.includes('json') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw))) : {};
+    let raw = '';
+    if (ct.includes('octet-stream')) { const ch = []; for await (const c of req) ch.push(c); req.body = Buffer.concat(ch); }
+    else { raw = req.method === 'GET' ? '' : await readBody(req); }
+    if (!Buffer.isBuffer(req.body)) req.body = raw ? (ct.includes('json') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw))) : {};
     res.status = (c) => { res.statusCode = c; return res; };
     res.json = (o) => { res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(JSON.stringify(o)); };
     try {

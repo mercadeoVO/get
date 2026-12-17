@@ -3,6 +3,7 @@
 // segmento_preguntas, segmento_respuestas, respuestas_muestra, buscar_respuestas.
 // Las demás (importar, editar, borrar…) siguen solo en la versión local con PHP.
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { query, queryOne, getPool, paramBag } from './_lib/db.js';
 import { requireUser } from './_lib/auth.js';
 import { driveConfigurado, descargar as descargarDrive, listarArbol as listarArbolDrive } from './_lib/drive.js';
@@ -394,35 +395,9 @@ export const ACCIONES = {
     const { ref, hoja, archivo } = body;
     if (!ref || !hoja) return { __status: 400, ok: false, error: 'Falta ref u hoja.' };
     if (!driveConfigurado()) return { __status: 503, ok: false, error: 'Drive no está configurado en la web.' };
-    const t0 = Date.now();
     const { buffer } = await descargarCacheado(ref);
     const { encabezados, filas } = await leerFilasXlsx(buffer, hoja, 0, 3000);
-    const tipos = tiposDeColumna(encabezados);
-    const geo = await cargarGeo(); const refs = await referencias();
-    const dic = construirDiccionarioNombres(refs.dicFilas);
-    const ids = []; 
-    const previa = archivo ? await queryOne(`SELECT id FROM ${T}.import_log WHERE archivo = $1 AND hoja = $2 AND COALESCE(tipo,'leads') = 'leads' ORDER BY id DESC LIMIT 1`, [archivo, hoja]) : null;
-    const REGLA = [{ from: 'adset_name', delimiter: '_', position: 0, target: 'subregion' }];
-    let mejor = { extracciones: [], autoGeo: { levels: ['municipio'], source: 'adset_name' }, mpioDefault: null }, coincidencia = null, dominante = null;
-    if (previa) {
-      const prev = await query(`SELECT id, id_geo FROM ${T}.import_log_leads WHERE import_id = $1`, [previa.id]);
-      const pm = new Map(prev.map((x) => [x.id, x.id_geo ?? null]));
-      const cont = new Map(); for (const x of prev) if ((x.id_geo || '').length >= 5) cont.set(x.id_geo.slice(0, 5), (cont.get(x.id_geo.slice(0, 5)) || 0) + 1);
-      const top = [...cont.entries()].sort((a, b) => b[1] - a[1])[0];
-      const m = top ? geo.munPorId.get(top[0]) : null;
-      if (m) dominante = { id: m.id, nombre: m.nombre, departamento: geo.depPorId.get(m.id_departamento)?.nombre || '' };
-      let mejorPct = -1;
-      for (const ex of [[], REGLA]) for (const auto of [null, { levels: ['municipio'], source: 'adset_name' }]) for (const md of [null, dominante]) {
-        const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: dic, tipoImport: 'leads', extracciones: ex, autoGeo: auto, mpioDefault: md });
-        let ok = 0, n = 0; for (const { lead } of r.leads) { if (!pm.has(lead.id)) continue; n++; if ((lead.id_geo ?? null) === pm.get(lead.id)) ok++; }
-        if (!n) continue;
-        const pct = ok / n;
-        if (pct > mejorPct + 1e-9) { mejorPct = pct; mejor = { extracciones: ex, autoGeo: auto, mpioDefault: md }; coincidencia = Math.round(pct * 1000) / 10; }
-      }
-    }
-    return { ok: true, ...(await resumenConfig(encabezados, filas, tipos, mejor, geo, dic, T)), config: mejor, coincidencia, tiene_carga_previa: Boolean(previa), dominante,
-      columnas: encabezados.map((h, i) => ({ h, tipo: tipos[i] })).filter((c) => c.h !== null && c.tipo !== '__skip' && c.tipo !== '__eav').map((c) => `${c.h} → ${c.tipo}`),
-      preguntas: tipos.filter((t) => t === '__eav').length, ms: Date.now() - t0 };
+    return previewDesdeFilas({ encabezados, filas, archivo, hoja });
   },
 
   // Cuenta resultados con una configuración dada (sin escribir). Sirve para ver el efecto de cambiar el municipio por defecto.
@@ -431,31 +406,31 @@ export const ACCIONES = {
     const { ref, hoja, config } = body;
     const { buffer } = await descargarCacheado(ref);
     const { encabezados, filas } = await leerFilasXlsx(buffer, hoja, 0, 3000);
-    const geo = await cargarGeo(); const refs = await referencias();
-    return { ok: true, ...(await resumenConfig(encabezados, filas, tiposDeColumna(encabezados), config || {}, geo, construirDiccionarioNombres(refs.dicFilas), T)) };
+    return previewDesdeFilas({ encabezados, filas, hoja, config });
   },
 
   // Importa un lote de filas [desde, desde+tam). El navegador repite hasta que hay_mas = false.
   async importar_lote({ body, req }) {
     const no = soloAdmin(req); if (no) return no;
-    const { ref, hoja, archivo, config = {}, tam = 2500 } = body;
-    let { import_id: importId = null, desde = 0, null_meta: nullMeta = 0 } = body;
+    const { ref, hoja, archivo, tam = 2500 } = body;
     if (!ref || !hoja || !archivo) return { __status: 400, ok: false, error: 'Falta ref, hoja o archivo.' };
     if (!driveConfigurado()) return { __status: 503, ok: false, error: 'Drive no está configurado en la web.' };
-    const t0 = Date.now();
+    const desde = Number(body.desde || 0);
     const { buffer } = await descargarCacheado(ref);
-    const { encabezados, filas, hayMas } = await leerFilasXlsx(buffer, hoja, Number(desde), Math.min(Math.max(Number(tam) || 2500, 200), 6000));
-    const tipos = tiposDeColumna(encabezados);
-    const geo = await cargarGeo(); const refs = await referencias();
-    const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: construirDiccionarioNombres(refs.dicFilas), tipoImport: 'leads',
-      extracciones: config.extracciones || [], autoGeo: config.autoGeo || null, mpioDefault: config.mpioDefault || null });
-    if (!importId) importId = await crearImportacion({ archivo, hoja, notas: 'Importado desde la web', urlArchivo: `https://drive.google.com/file/d/${ref}/view` });
-    const w = await escribirLote(importId, r.leads, refs, { proc: r.proc, dupFile: r.dupFile });
-    nullMeta = Number(nullMeta) + r.nullMeta;
-    if (!hayMas) await cerrarImportacion(importId, { nullMeta });
-    const leidas = filas.length;
-    return { ok: true, import_id: importId, siguiente: Number(desde) + leidas, hay_mas: hayMas, null_meta: nullMeta,
-      lote: { leidas, procesadas: r.proc, insertadas: w.ins, duplicadas: r.dupFile + w.dupDb, sin_ids_meta: r.nullMeta, respuestas: w.respuestas, preguntas_nuevas: w.preguntasNuevas }, ms: Date.now() - t0 };
+    const { encabezados, filas, hayMas } = await leerFilasXlsx(buffer, hoja, desde, Math.min(Math.max(Number(tam) || 2500, 200), 6000));
+    return loteDesdeFilas({ ...body, encabezados, filas, hayMas, desde, urlArchivo: `https://drive.google.com/file/d/${ref}/view` });
+  },
+
+  // Archivo subido desde el navegador: el navegador lee el Excel y envía solo las filas (comprimidas, < 4 MB por llamada).
+  async importar_muestra({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    if (!Array.isArray(body.encabezados) || !Array.isArray(body.filas)) return { __status: 400, ok: false, error: 'Faltan encabezados o filas.' };
+    return previewDesdeFilas({ encabezados: body.encabezados, filas: body.filas, archivo: body.archivo, hoja: body.hoja, config: body.config });
+  },
+  async importar_filas({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    if (!body.archivo || !body.hoja || !Array.isArray(body.encabezados) || !Array.isArray(body.filas)) return { __status: 400, ok: false, error: 'Faltan datos del lote.' };
+    return loteDesdeFilas({ ...body, hayMas: Boolean(body.hay_mas), desde: Number(body.desde || 0), urlArchivo: null });
   },
 
   // Revisa el repositorio de Drive desde la web y actualiza import_fuente_hojas (port de fuenteEscanear).
@@ -850,6 +825,54 @@ async function descargarCacheado(ref) {
   if (_arch && _arch.ref === ref && Date.now() - _arch.t < 5 * 60_000) return _arch.v;
   _arch = null; const v = await descargarDrive(ref); _arch = { ref, t: Date.now(), v }; return v;
 }
+// Vista previa común (Drive o archivo subido). Con `config` solo mide; sin ella, detecta la mejor según la carga anterior.
+async function previewDesdeFilas({ encabezados, filas, archivo, hoja, config }) {
+  const t0 = Date.now();
+  const tipos = tiposDeColumna(encabezados);
+  const geo = await cargarGeo(); const refs = await referencias();
+  const dic = construirDiccionarioNombres(refs.dicFilas);
+  if (config) return { ok: true, ...(await resumenConfig(encabezados, filas, tipos, config, geo, dic, T)) };
+  const previa = archivo ? await queryOne(`SELECT id FROM ${T}.import_log WHERE archivo = $1 AND hoja = $2 AND COALESCE(tipo,'leads') = 'leads' ORDER BY id DESC LIMIT 1`, [archivo, hoja]) : null;
+  const REGLA = [{ from: 'adset_name', delimiter: '_', position: 0, target: 'subregion' }];
+  let mejor = { extracciones: [], autoGeo: { levels: ['municipio'], source: 'adset_name' }, mpioDefault: null }, coincidencia = null, dominante = null;
+  if (previa) {
+    const prev = await query(`SELECT id, id_geo FROM ${T}.import_log_leads WHERE import_id = $1`, [previa.id]);
+    const pm = new Map(prev.map((x) => [x.id, x.id_geo ?? null]));
+    const cont = new Map(); for (const x of prev) if ((x.id_geo || '').length >= 5) cont.set(x.id_geo.slice(0, 5), (cont.get(x.id_geo.slice(0, 5)) || 0) + 1);
+    const top = [...cont.entries()].sort((a, b) => b[1] - a[1])[0];
+    const m = top ? geo.munPorId.get(top[0]) : null;
+    if (m) dominante = { id: m.id, nombre: m.nombre, departamento: geo.depPorId.get(m.id_departamento)?.nombre || '' };
+    let mejorPct = -1;
+    for (const ex of [[], REGLA]) for (const auto of [null, { levels: ['municipio'], source: 'adset_name' }]) for (const md of [null, dominante]) {
+      const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: dic, tipoImport: 'leads', extracciones: ex, autoGeo: auto, mpioDefault: md });
+      let ok = 0, n = 0; for (const { lead } of r.leads) { if (!pm.has(lead.id)) continue; n++; if ((lead.id_geo ?? null) === pm.get(lead.id)) ok++; }
+      if (!n) continue;
+      const pct = ok / n;
+      if (pct > mejorPct + 1e-9) { mejorPct = pct; mejor = { extracciones: ex, autoGeo: auto, mpioDefault: md }; coincidencia = Math.round(pct * 1000) / 10; }
+    }
+  }
+  return { ok: true, ...(await resumenConfig(encabezados, filas, tipos, mejor, geo, dic, T)), config: mejor, coincidencia, tiene_carga_previa: Boolean(previa), dominante,
+    columnas: encabezados.map((h, i) => ({ h, tipo: tipos[i] })).filter((c) => c.h !== null && c.tipo !== '__skip' && c.tipo !== '__eav').map((c) => `${c.h} → ${c.tipo}`),
+    preguntas: tipos.filter((t) => t === '__eav').length, ms: Date.now() - t0 };
+}
+
+// Escribe un lote ya leído (Drive o archivo subido).
+async function loteDesdeFilas({ encabezados, filas, hayMas, desde, archivo, hoja, config = {}, urlArchivo, import_id: importId0 = null, null_meta: nullMeta0 = 0 }) {
+  const t0 = Date.now();
+  let importId = importId0, nullMeta = Number(nullMeta0);
+  const tipos = tiposDeColumna(encabezados);
+  const geo = await cargarGeo(); const refs = await referencias();
+  const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: construirDiccionarioNombres(refs.dicFilas), tipoImport: 'leads',
+    extracciones: config.extracciones || [], autoGeo: config.autoGeo || null, mpioDefault: config.mpioDefault || null });
+  if (!importId) importId = await crearImportacion({ archivo, hoja, notas: 'Importado desde la web', urlArchivo });
+  const w = await escribirLote(importId, r.leads, refs, { proc: r.proc, dupFile: r.dupFile });
+  nullMeta += r.nullMeta;
+  if (!hayMas) await cerrarImportacion(importId, { nullMeta });
+  const leidas = filas.length;
+  return { ok: true, import_id: importId, siguiente: desde + leidas, hay_mas: hayMas, null_meta: nullMeta,
+    lote: { leidas, procesadas: r.proc, insertadas: w.ins, duplicadas: r.dupFile + w.dupDb, sin_ids_meta: r.nullMeta, respuestas: w.respuestas, preguntas_nuevas: w.preguntasNuevas }, ms: Date.now() - t0 };
+}
+
 async function resumenConfig(encabezados, filas, tipos, cfg, geo, dic, T) {
   const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: dic, tipoImport: 'leads', extracciones: cfg.extracciones || [], autoGeo: cfg.autoGeo || null, mpioDefault: cfg.mpioDefault || null });
   const ids = r.leads.map((x) => x.lead.id); let existentes = 0;
@@ -866,7 +889,11 @@ export default async function handler(req, res) {
   if (!usuario) return;
   req._user = usuario;
   const q = req.query || {};
-  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  let body = req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? req.body : {};
+  if (Buffer.isBuffer(req.body) && req.body.length) {   // lotes del navegador: JSON comprimido con gzip (Vercel limita el cuerpo a 4,5 MB)
+    try { body = JSON.parse(gunzipSync(req.body).toString('utf8')); }
+    catch { return res.status(400).json({ ok: false, error: 'No se pudo leer el lote enviado (gzip/JSON inválido).' }); }
+  }
   const action = q.action || body.action || '';
   try {
     if (action === 'segmento_export') return await exportarCsv(req, res, body);

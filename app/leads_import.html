@@ -680,6 +680,7 @@ function setFile(f){
 
 document.getElementById('btn-upload').addEventListener('click',async()=>{
   if(!state.file)return;
+  if(window.ES_WEB) return webAnalizarArchivo();
   const btn=document.getElementById('btn-upload');
   btn.disabled=true; btn.textContent='Analizando...';
   document.getElementById('upload-progress').style.width='40%';
@@ -708,6 +709,29 @@ document.getElementById('btn-upload').addEventListener('click',async()=>{
     btn.disabled=false; btn.textContent='Analizar archivo →';
   }
 });
+
+// ─── Web: el navegador lee el Excel y envía solo las filas (comprimidas) ────────────────────────
+async function webAnalizarArchivo(){
+  const btn=document.getElementById('btn-upload'), err=document.getElementById('s1-err'), pr=document.getElementById('upload-progress');
+  err.innerHTML=''; btn.disabled=true; btn.textContent='Leyendo el archivo…'; pr.style.width='30%';
+  try{
+    const f=state.file;
+    if(!/\.(xlsx|xlsm)$/i.test(f.name)) throw new Error('En la web solo se pueden subir archivos .xlsx o .xlsm. Para .xls, .csv u .ods usa la versión local (http://localhost/get/).');
+    if(!window.XLSXWEB) throw new Error('El lector de Excel aún no cargó; espera un segundo y vuelve a intentarlo.');
+    const buffer=await f.arrayBuffer(); pr.style.width='60%';
+    const hojas=await XLSXWEB.leerHojas(buffer); pr.style.width='100%';
+    let card=document.getElementById('web-hojas'); if(!card){ card=document.createElement('div'); card.className='card'; card.id='web-hojas'; document.getElementById('s1-err').closest('.card').after(card); }
+    const n=x=>Number(x||0).toLocaleString('es-CO');
+    card.innerHTML=`<div class="card-title">Hojas de «${h(f.name)}»</div>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 10px;">El archivo se lee en tu navegador; al servidor solo viajan las filas, comprimidas. Las hojas con estructura de Meta Ads se pueden importar.</p>
+      <div style="overflow-x:hidden;"><table class="log-table" style="width:100%;table-layout:fixed;white-space:normal;"><thead><tr><th>Hoja</th><th>Filas</th><th></th></tr></thead><tbody>${
+      hojas.map(x=>{ const es=XLSXWEB.esEstructuraEncuesta(x.encabezado);
+        return `<tr><td style="word-break:break-word;">${h(x.hoja)}${es?'':' <span style="color:var(--muted);font-size:11px;">(sin estructura de Meta Ads)</span>'}</td><td>${n(x.filas)}</td>
+        <td>${es&&x.filas>0?`<button class="btn btn-primary btn-sm" data-hoja="${h(x.hoja)}" data-archivo="${h(f.name)}" data-filas="${x.filas}" onclick="importarWeb(this,{buffer:window._bufWeb})">Importar…</button>`:''}</td></tr>`; }).join('')}</tbody></table></div>`;
+    window._bufWeb=buffer;
+  }catch(e){ err.innerHTML=`<div class="alert alert-err">${ic('x')} ${h(e.message)}</div>`; pr.style.width='0%'; }
+  finally{ btn.disabled=false; btn.textContent='Analizar archivo →'; }
+}
 
 // ─── Step 2: Sheet selection ────────────────────────────────────────────────
 // Hoja ya cargada: ¿trae registros que todavía no están en la BD?
@@ -2607,11 +2631,22 @@ async function postJson(accion,datos){
   if(d.ok===false) throw new Error(d.error||'Error');
   return d;
 }
-function importarWeb(btn){
+// Lote del navegador al servidor: JSON comprimido con gzip (Vercel no admite cuerpos de más de 4,5 MB).
+async function postGz(accion,datos){
+  const bytes=new TextEncoder().encode(JSON.stringify(datos));
+  const gz=await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  if(gz.byteLength>4_000_000){ const e=new Error('El lote comprimido pesa más de 4 MB'); e.status=413; throw e; }
+  const resp=await fetch(API+'?action='+accion,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:gz});
+  const raw=await resp.text(); let d; try{ d=JSON.parse(raw); }catch{ const e=new Error(`El servidor respondió ${resp.status} (${raw.replace(/\s+/g,' ').slice(0,80)}). Lo ya escrito queda guardado y puedes reanudar.`); e.status=resp.status; throw e; }
+  if(d.ok===false) throw new Error(d.error||'Error');
+  return d;
+}
+// fuente = null → hoja del repositorio de Drive (la lee el servidor); {buffer} → archivo subido (lo lee el navegador).
+function importarWeb(btn,fuente){
   const tr=btn.closest('tr'); const ya=tr.nextElementSibling;
   if(ya&&ya.classList.contains('imp-panel')){ if(!ya._ocupado) ya.remove(); return; }
   const p=document.createElement('tr'); p.className='imp-panel';
-  p.innerHTML=`<td colspan="6" style="background:rgba(59,130,246,.06);padding:14px;white-space:normal;">
+  p.innerHTML=`<td colspan="${tr.children.length}" style="background:rgba(59,130,246,.06);padding:14px;white-space:normal;">
     <div class="ip-estado" style="font-size:13px;"><div class="spinner" style="margin:4px 0;"></div> Analizando una muestra de la hoja…</div>
     <div class="ip-cfg" style="margin-top:10px;display:none;gap:14px;flex-wrap:wrap;align-items:center;font-size:12px;">
       <label>Municipio por defecto <input class="ip-mpio" list="dl-mpios" placeholder="(ninguno)" style="min-width:230px;"></label>
@@ -2625,6 +2660,16 @@ function importarWeb(btn){
   tr.after(p);
   const E=s=>p.querySelector(s), est=E('.ip-estado'), n=x=>Number(x||0).toLocaleString('es-CO');
   const datos={ref:btn.dataset.ref,hoja:btn.dataset.hoja,archivo:btn.dataset.archivo};
+  const muestra=async(config)=>{
+    if(!fuente) return postJson(config?'importar_probar':'importar_preview',config?{...datos,config}:datos);
+    const r=await XLSXWEB.leerFilas(fuente.buffer,datos.hoja,0,3000);
+    return postGz('importar_muestra',{archivo:datos.archivo,hoja:datos.hoja,encabezados:r.encabezados,filas:r.filas,config:config||null});
+  };
+  const lote=async(config,tamL)=>{
+    if(!fuente) return postJson('importar_lote',{...datos,config,desde:estado.desde,import_id:estado.importId,null_meta:estado.nullMeta,tam:tamL});
+    const r=await XLSXWEB.leerFilas(fuente.buffer,datos.hoja,estado.desde,tamL);
+    return postGz('importar_filas',{archivo:datos.archivo,hoja:datos.hoja,config,import_id:estado.importId,null_meta:estado.nullMeta,desde:estado.desde,encabezados:r.encabezados,filas:r.filas,hay_mas:r.hayMas});
+  };
   let cfg=null; const estado={desde:0,importId:null,nullMeta:0,ins:0,dup:0,proc:0,cfg:null};
   const leerCfg=()=>{
     const t=E('.ip-mpio').value.trim(), m=t.match(/\((\d{5})\)\s*$/);
@@ -2647,7 +2692,7 @@ function importarWeb(btn){
       if(!_mpiosWeb){ _mpiosWeb=(await postJson('geo_municipios',{})).municipios;
         if(!document.getElementById('dl-mpios')){ const dl=document.createElement('datalist'); dl.id='dl-mpios';
           dl.innerHTML=_mpiosWeb.map(m=>`<option value="${h(m.nombre)} — ${h(m.departamento)} (${m.id})">`).join(''); document.body.appendChild(dl); } }
-      const d=await postJson('importar_preview',datos); cfg=d.config; pintaCfg(cfg);
+      const d=await muestra(null); cfg=d.config; pintaCfg(cfg);
       resumen(d,d.tiene_carga_previa
         ?`<div style="margin-top:6px;color:var(--muted);">La configuración se tomó de la carga anterior de esta misma hoja y reproduce su ubicación en un <b>${d.coincidencia}%</b>. Revísala si cambió el contenido.</div>`
         :`<div style="margin-top:6px;color:#f97316;">Hoja sin carga previa: se usa la configuración estándar. Revisa el porcentaje con municipio y elige un municipio por defecto si hace falta.</div>`);
@@ -2657,7 +2702,7 @@ function importarWeb(btn){
   })();
   E('.ip-prob').onclick=async()=>{
     const b=E('.ip-prob'); b.disabled=true; b.textContent='Calculando…';
-    try{ const d=await postJson('importar_probar',{...datos,config:leerCfg()}); resumen(d); }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; }
+    try{ const d=await muestra(leerCfg()); resumen(d); }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; }
     b.disabled=false; b.textContent='Actualizar vista previa';
   };
   E('.ip-go').onclick=async()=>{
@@ -2667,7 +2712,8 @@ function importarWeb(btn){
     try{
       for(;;){
         go.textContent='Importando…'; const t=Date.now();
-        const d=await postJson('importar_lote',{...datos,config:cfgFija,desde:estado.desde,import_id:estado.importId,null_meta:estado.nullMeta,tam});
+        let d;
+        for(;;){ try{ d=await lote(cfgFija,tam); break; }catch(e){ if(e.status===413&&tam>200){ tam=Math.max(200,Math.floor(tam/2)); continue; } throw e; } }
         estado.importId=d.import_id; estado.desde=d.siguiente; estado.nullMeta=d.null_meta;
         estado.ins+=d.lote.insertadas; estado.dup+=d.lote.duplicadas; estado.proc+=d.lote.procesadas;
         prog.innerHTML=`Fila ${n(estado.desde)} de ${n(btn.dataset.filas)} · <b style="color:#16a34a">${n(estado.ins)} nuevos</b> · ${n(estado.dup)} duplicados`;
@@ -2852,11 +2898,9 @@ loadTemasPendientesCount();
 <script>
 if(window.ES_WEB){   // web: por ahora solo consulta (importar desde la nube llega por fases)
   document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: importar hojas del repositorio de Drive.</b>
-  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Pulsa «Revisar repositorio» para ver qué hojas están pendientes o cambiaron; «Verificar nuevos» cuenta los registros nuevos y «Importar…» los carga directo a la nube (solo administradores). Subir un archivo propio, el mapeo manual de columnas y los temas siguen haciéndose en <code>http://localhost/get/</code>.</p></div>`);
-  document.querySelectorAll('#step-1 .card').forEach(c=>{
-    const t=(c.querySelector('.card-title')||{}).textContent||'';
-    if(/Subir archivo/.test(t)) c.style.display='none';
-  });
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Pulsa «Revisar repositorio» para ver qué hojas están pendientes o cambiaron; «Verificar nuevos» cuenta los registros nuevos y «Importar…» los carga directo a la nube (solo administradores). También puedes <b>subir un .xlsx</b> desde aquí. El mapeo manual de columnas, los temas y las encuestas electorales siguen haciéndose en <code>http://localhost/get/</code>.</p></div>`);
+  import('./xlsx_lib.js').then(m=>{ window.XLSXWEB=m; }).catch(()=>{});
+  const up=document.querySelector('#step-1 .card .drop-zone'); if(up){ const t=up.closest('.card').querySelector('.card-title'); if(t) t.textContent='Subir archivo Excel de Meta Ads (.xlsx)'; }
   const cn=document.getElementById('card-nube'); if(cn) cn.style.display='none';
 }
 </script>

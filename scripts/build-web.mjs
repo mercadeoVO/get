@@ -22,6 +22,9 @@ for (const f of readdirSync(app)) {
   }
   writeFileSync(join(out, f), txt);
 }
+// Lector de .xlsx para el navegador (subir archivos desde la web): el mismo de api/_lib/xlsx.js + fflate
+writeFileSync(join(out, 'xlsx_lib.js'), readFileSync(join(raiz, 'api', '_lib', 'xlsx.js'), 'utf8').replace("from 'fflate'", "from './fflate.js'"));
+cpSync(join(raiz, 'node_modules', 'fflate', 'esm', 'browser.js'), join(out, 'fflate.js'));
 cpSync(join(raiz, 'web', 'login.html'), join(out, 'login.html'));
 cpSync(join(raiz, 'web', 'admin.html'), join(out, 'admin.html'));
 cpSync(join(raiz, 'web', 'auth-guard.js'), join(out, 'auth-guard.js'));
