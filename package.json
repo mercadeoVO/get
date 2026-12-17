@@ -8,8 +8,11 @@
     "build": "node scripts/build-web.mjs",
     "dev": "node scripts/dev-server.mjs"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
+    "fflate": "^0.8.4",
     "pg": "^8.13.1"
   }
 }

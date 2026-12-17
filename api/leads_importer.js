@@ -5,6 +5,8 @@
 import { createHash } from 'node:crypto';
 import { query, queryOne, getPool, paramBag } from './_lib/db.js';
 import { requireUser } from './_lib/auth.js';
+import { driveConfigurado, descargar as descargarDrive } from './_lib/drive.js';
+import { leerColumna as leerColumnaXlsx } from './_lib/xlsx.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
 
 const T = 'c98_get';
@@ -370,6 +372,38 @@ export const ACCIONES = {
         archivos_pendientes: new Set(pend.map((p) => p.ruta)).size, vacias, ilegibles: errores.length },
       pendientes: pend, errores,
     };
+  },
+
+
+  // Cuenta los registros NUEVOS de una hoja del repositorio de Drive frente a Supabase (port de 'hoja_nuevos').
+  // Descarga el archivo con la cuenta de servicio, lee la columna del id del lead y compara con import_log_leads.
+  async hoja_nuevos_drive({ body, q }) {
+    const ref = String(body.ref ?? q.ref ?? '').trim();
+    const hoja = String(body.hoja ?? q.hoja ?? '');
+    if (!ref || hoja === '') return { __status: 400, ok: false, error: 'Falta ref o hoja.' };
+    if (!driveConfigurado()) return { __status: 503, ok: false, error: 'Drive no está configurado en la web (falta GOOGLE_SERVICE_ACCOUNT_JSON en Vercel).' };
+    const { buffer } = await descargarDrive(ref);
+    const normCol = (h) => String(h ?? '').toLowerCase().replace(/[áàâ]/g, 'a').replace(/[éèê]/g, 'e').replace(/[íìî]/g, 'i')
+      .replace(/[óòô]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+    const { filas, valores } = await leerColumnaXlsx(buffer, hoja, (enc) => {
+      const i = enc.findIndex((h) => { const n = normCol(h); return n === 'id' || n === 'lead id' || n.includes('lead id'); });
+      return i >= 0 ? i : 0;   // sin columna de id reconocible: la primera, igual que el importador local
+    });
+    const ids = new Set(); let sinId = 0;
+    for (const v of valores) {
+      let id = v === null ? '' : String(v).trim();
+      if (id === '' || id === '0') { sinId++; continue; }
+      id = id.replace(/^[a-z]+:/i, '').replace(/\.0+$/, '').trim().slice(0, 64);
+      if (id === '') { sinId++; continue; }
+      ids.add(id);
+    }
+    const lista = [...ids];
+    let existentes = 0;
+    for (let i = 0; i < lista.length; i += 20000) {
+      const r = await queryOne(`SELECT COUNT(*) AS n FROM ${T}.import_log_leads WHERE id = ANY($1::text[])`, [lista.slice(i, i + 20000)]);
+      existentes += Number(r.n);
+    }
+    return { ok: true, filas, con_id: lista.length, existentes, nuevos: lista.length - existentes, sin_id: sinId };
   },
 
   // Cola de revisión de la taxonomía tema/subtema (port de 'temas_pendientes' de leads_importer.php).

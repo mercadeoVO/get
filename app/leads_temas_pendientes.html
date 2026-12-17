@@ -112,7 +112,7 @@ body{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,san
 .hidden{display:none;}
 </style>
 <link rel="stylesheet" href="visor.css?v=36">
-<script src="visor.js?v=16"></script>
+<script src="visor.js?v=17"></script>
 </head>
 <body>
 
@@ -140,7 +140,7 @@ body{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,san
 </div>
 
 <script>
-const API = 'http://localhost/get/leads_importer.php';
+const API = window.ES_WEB ? 'leads_importer.php' : 'http://localhost/get/leads_importer.php';   // web: API del propio sitio
 let CATALOGO = []; // dim_tema
 
 function toast(msg, ok=true){
