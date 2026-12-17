@@ -1,14 +1,16 @@
 /* Visor — navegación compartida, tema claro/oscuro y helpers de color para gráficos.
    Uso: <div id="v-nav" data-page="analitica" data-refresh="load()"></div> + <script src="visor.js"> */
 (function(){
+  // [id, texto, url, externo?] — «hijos» cuelga como submenú. «Importar» agrupa lo relacionado con cargar y revisar datos.
   var PAGES = [
     ['segmentacion', 'Segmentación', 'leads_segmentacion.html'],
     ['analitica',    'Analítica',    'leads_analytics.html'],
     ['electoral',    'Electoral',    'dashboard_local.html'],
-    ['importar',     'Importar',     'leads_import.html'],
-    ['drive',        'Drive',        'drive_scan.html'],
-    ['temas',        'Temas pendientes', 'leads_temas_pendientes.html'],
-    ['geografia',    'Geografía',    'c98geo_dashboard.html'],
+    ['importar',     'Importar',     'leads_import.html', false, [
+      ['drive',     'Drive',            'drive_scan.html'],
+      ['temas',     'Temas pendientes', 'leads_temas_pendientes.html'],
+      ['geografia', 'Geografía',        'c98geo_dashboard.html']
+    ]],
     // Enlace externo (artefacto de análisis en claude.ai): se abre en otra pestaña
     ['get-analisis', 'GET-ANALISIS', 'https://claude.ai/artifact/MP8ZfecjZiihykXVPvx2ea#panorama-all-all-pais', true]
   ];
@@ -43,8 +45,17 @@
     var host = document.getElementById('v-nav');
     if (!host) return;
     var page = host.dataset.page, refresh = host.dataset.refresh;
+    function enlace(p, activo){
+      return '<a class="v-link" href="'+p[2]+'"'+(activo?' aria-current="page"':'')+(p[3]?' target="_blank" rel="noopener noreferrer"':'')+'>'+p[1]+'</a>';
+    }
     var links = PAGES.map(function(p){
-      return '<a class="v-link" href="'+p[2]+'"'+(p[0]===page?' aria-current="page"':'')+(p[3]?' target="_blank" rel="noopener noreferrer"':'')+'>'+p[1]+'</a>';
+      var hijos = p[4];
+      if (!hijos) return enlace(p, p[0]===page);
+      var enGrupo = p[0]===page || hijos.some(function(h){ return h[0]===page; });
+      return '<div class="v-item has-sub">' + enlace(p, enGrupo) +
+        '<div class="v-sub" role="menu">' + hijos.map(function(h){
+          return '<a role="menuitem" class="v-sublink" href="'+h[2]+'"'+(h[0]===page?' aria-current="page"':'')+'>'+h[1]+'</a>';
+        }).join('') + '</div></div>';
     }).join('');
     host.className = 'v-nav';
     host.innerHTML =
