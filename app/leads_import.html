@@ -2735,15 +2735,15 @@ loadLogs();
 loadTemasPendientesCount();
 </script>
 <script>
-if(window.ES_WEB){   // web de solo lectura: se quita lo que escribe y se explica por qué
-  document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Esta pantalla solo funciona en la versión local.</b>
-  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">La web publicada es de solo lectura: no puede leer Drive ni importar archivos (por eso el servidor responde «403 Forbidden»). Importa desde <code>http://localhost/get/</code> en el equipo que tiene la base de datos; al terminar, la nube se actualiza sola con los registros nuevos.</p></div>`);
+if(window.ES_WEB){   // web: por ahora solo consulta (importar desde la nube llega por fases)
+  document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: por ahora solo consulta.</b>
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Aquí puedes ver qué hojas del repositorio están pendientes o cambiaron (según la última revisión de Drive hecha en local). Subir archivos, revisar Drive e importar siguen haciéndose en <code>http://localhost/get/</code>; al terminar, la nube se actualiza con «Actualizar la nube».</p></div>`);
   document.querySelectorAll('#step-1 .card').forEach(c=>{
     const t=(c.querySelector('.card-title')||{}).textContent||'';
-    if(/Subir archivo|Encuestas pendientes/.test(t)) c.style.display='none';
+    if(/Subir archivo/.test(t)) c.style.display='none';
   });
-  [document.getElementById('card-nube')].forEach(c=>{ if(c) c.style.display='none';
-  });
+  const cn=document.getElementById('card-nube'); if(cn) cn.style.display='none';
+  const pb=document.getElementById('pend-btn'); if(pb) pb.style.display='none';
 }
 </script>
 </body>

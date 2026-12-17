@@ -317,6 +317,61 @@ export const ACCIONES = {
   async segment_dims() { return await guardarSegmentDims(); },
 
 
+
+  // Encuestas del repositorio pendientes de importar (port de fuentePendientes() de app/encuestas_fuente.php).
+  // Solo lee la última revisión de Drive hecha en local (tabla import_fuente_hojas, copiada a la nube);
+  // importar y revisar el repositorio solo se pueden hacer en local.
+  async fuente_pendientes() {
+    const FUENTE = 'gdrive';
+    const cmp = (a, b) => `${ci(a)} = ${ci(b)}`;
+    const rev = await queryOne(`SELECT to_char(MAX(revisado_en), 'YYYY-MM-DD HH24:MI:SS') AS rev FROM ${T}.import_fuente_hojas WHERE fuente = $1`, [FUENTE]);
+    const base = { ok: true, fuente: FUENTE, importable: false };
+    if (!rev || !rev.rev) return { ...base, revisado_en: null, resumen: null, pendientes: [], errores: [] };
+
+    const hojas = await query(`
+      SELECT f.ref, f.ruta, f.archivo, f.hoja, f.filas, f.modificado,
+        EXISTS(SELECT 1 FROM ${T}.import_log il WHERE ${cmp('il.archivo', 'f.archivo')} AND ${cmp('il.hoja', 'f.hoja')}) AS importada,
+        (SELECT EXTRACT(EPOCH FROM (MAX(il.importado_en) AT TIME ZONE 'America/Bogota'))::bigint FROM ${T}.import_log il
+          WHERE ${cmp('il.archivo', 'f.archivo')} AND ${cmp('il.hoja', 'f.hoja')}) AS ult_carga,
+        (SELECT il.filas_proc FROM ${T}.import_log il
+          WHERE ${cmp('il.archivo', 'f.archivo')} AND ${cmp('il.hoja', 'f.hoja')} ORDER BY il.id DESC LIMIT 1) AS filas_ult
+      FROM ${T}.import_fuente_hojas f
+      WHERE f.es_encuesta = 1 AND f.fuente = $1
+      ORDER BY f.modificado DESC, f.archivo, f.hoja`, [FUENTE]);
+
+    // Copias del mismo archivo en otras carpetas cuentan como una sola (la más reciente) con su número de copias.
+    const unicas = new Map();
+    for (const h of hojas) {
+      const k = `${String(h.archivo).toLowerCase()}\0${String(h.hoja).toLowerCase()}`;
+      if (unicas.has(k)) { unicas.get(k).copias++; continue; }
+      unicas.set(k, { ...h, copias: 1 });
+    }
+    const pend = []; let imp = 0, vacias = 0, cambiadas = 0;
+    for (const h of unicas.values()) {
+      const filas = Number(h.filas), modificado = Number(h.modificado);
+      if (h.importada) {
+        // Ya cargada, pero modificada después de la última carga y con más filas que las procesadas entonces.
+        const filasUlt = h.filas_ult === null ? null : Number(h.filas_ult);
+        if (modificado > Number(h.ult_carga) + 60 && filas > 1 && (filasUlt === null || filas - 1 > filasUlt)) {
+          cambiadas++;
+          pend.push({ ref: h.ref, archivo: h.archivo, ruta: h.ruta, hoja: h.hoja, filas: filas - 1, modificado, copias: h.copias,
+            cambiada: true, ult_carga: Number(h.ult_carga), filas_ult: filasUlt });
+          continue;
+        }
+        imp++; continue;
+      }
+      if (filas <= 1) { vacias++; continue; }
+      pend.push({ ref: h.ref, archivo: h.archivo, ruta: h.ruta, hoja: h.hoja, filas: filas - 1, modificado, copias: h.copias });
+    }
+    const errores = await query(`SELECT ruta, archivo, error FROM ${T}.import_fuente_hojas WHERE error IS NOT NULL AND fuente = $1 ORDER BY ruta`, [FUENTE]);
+    return {
+      ...base, revisado_en: rev.rev, raiz: null,
+      resumen: { hojas_encuesta: unicas.size, importadas: imp, pendientes: pend.length, cambiadas,
+        archivos_pendientes: new Set(pend.map((p) => p.ruta)).size, vacias, ilegibles: errores.length },
+      pendientes: pend, errores,
+    };
+  },
+
   // Cola de revisión de la taxonomía tema/subtema (port de 'temas_pendientes' de leads_importer.php).
   async temas_pendientes() {
     const [catalogo, sugeridas, sinTema] = await Promise.all([
