@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GET · Archivos de Drive</title>
 <link rel="stylesheet" href="visor.css?v=36">
-<script src="visor.js?v=15"></script>
+<script src="visor.js?v=16"></script>
 <style>
 .ds-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px}
 .ds-bar .grow{flex:1}
@@ -35,6 +35,7 @@
 </head>
 <body>
 <div id="v-nav" data-page="drive" data-refresh="cargar()"></div>
+<div id="aviso-web"></div>
 <div class="page-hd"><h1 class="page-title">Archivos de Drive</h1>
   <p class="page-sub">Busca en la carpeta de Drive los Excel, CSV y Google Sheets que traen las columnas de un export de leads (<span id="cols-req"></span>) y te deja llevarlos al importador.</p></div>
 
@@ -179,6 +180,10 @@ function exportarCsv(){
   a.download='archivos_drive_'+new Date().toISOString().slice(0,10)+'.csv'; a.click(); URL.revokeObjectURL(a.href);
 }
 cargar();
+</script>
+<script>
+if(window.ES_WEB) document.getElementById('aviso-web').innerHTML=`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Esta pantalla solo funciona en la versión local.</b>
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">La web publicada es de solo lectura: no puede leer Drive ni importar archivos (por eso el servidor responde «403 Forbidden»). Importa desde <code>http://localhost/get/</code> en el equipo que tiene la base de datos; al terminar, la nube se actualiza sola con los registros nuevos.</p></div>`;
 </script>
 </body>
 </html>

@@ -181,7 +181,7 @@ code{font-family:'Courier New',monospace;background:rgba(0,0,0,.3);padding:1px 5
   .btn-ic{padding:6px;display:inline-flex;align-items:center;justify-content:center;line-height:0;}
 </style>
 <link rel="stylesheet" href="visor.css?v=36">
-<script src="visor.js?v=15"></script>
+<script src="visor.js?v=16"></script>
 <script>const ic = V.icon;</script>
 </head>
 <body>
@@ -2699,6 +2699,16 @@ checkDeps();
 loadStats();
 loadLogs();
 loadTemasPendientesCount();
+</script>
+<script>
+if(window.ES_WEB){   // web de solo lectura: se quita lo que escribe y se explica por qué
+  document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Esta pantalla solo funciona en la versión local.</b>
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">La web publicada es de solo lectura: no puede leer Drive ni importar archivos (por eso el servidor responde «403 Forbidden»). Importa desde <code>http://localhost/get/</code> en el equipo que tiene la base de datos; al terminar, la nube se actualiza sola con los registros nuevos.</p></div>`);
+  document.querySelectorAll('#step-1 .card').forEach(c=>{
+    const t=(c.querySelector('.card-title')||{}).textContent||'';
+    if(/Subir archivo|Encuestas pendientes/.test(t)) c.style.display='none';
+  });
+}
 </script>
 </body>
 </html>

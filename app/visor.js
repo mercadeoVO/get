@@ -14,6 +14,8 @@
     // Enlace externo (artefacto de análisis en claude.ai): se abre en otra pestaña
     ['get-analisis', 'GET-ANALISIS', 'https://claude.ai/artifact/MP8ZfecjZiihykXVPvx2ea#panorama-all-all-pais', true]
   ];
+  // La web publicada (Vercel) es de solo lectura: las pantallas que importan o leen Drive deben avisarlo.
+  window.ES_WEB = !/^(localhost|127\.0\.0\.1|\[::1\]|.*\.localhost)$/.test(location.hostname);
   var KEY = 'visor-theme';
   var root = document.documentElement;
 
