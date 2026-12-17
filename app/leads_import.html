@@ -2600,11 +2600,12 @@ function renderPendientes(d){
   const resumen=`<p style="color:var(--muted);font-size:12px;margin:0 0 10px;">
     ${r.hojas_encuesta} hojas con estructura de encuesta · <b style="color:var(--green)">${r.importadas} importadas</b> ·
     <b>${r.pendientes} pendientes</b> en ${r.archivos_pendientes} archivo(s)
+    ${r.cambiadas?` (<span style="color:var(--orange,#f97316)">${r.cambiadas} ya cargadas pero modificadas</span>)`:''}
     ${r.vacias?` · ${r.vacias} vacías`:''}${r.ilegibles?` · <span style="color:var(--red)">${r.ilegibles} ilegible(s)</span>`:''}</p>`;
   const filas=d.pendientes.map(p=>`<tr>
       <td style="font-family:monospace;font-size:12px;" title="${h(p.ruta)}">${h(p.archivo)}${p.copias>1?` <span style="color:var(--muted);font-family:inherit;" title="El mismo archivo existe en ${p.copias} carpetas">×${p.copias}</span>`:''}</td>
       <td style="font-size:12px;">${h(p.hoja)}</td>
-      <td style="font-weight:700">${p.filas.toLocaleString('es-CO')}</td>
+      <td style="font-weight:700">${p.filas.toLocaleString('es-CO')}${p.cambiada?`<div style="font-weight:400;font-size:11px;color:#f97316;" title="Archivo modificado el ${fecha(p.modificado)}, después de la última carga (${fecha(p.ult_carga)})">⟳ modificado · antes ${p.filas_ult==null?'?':p.filas_ult.toLocaleString('es-CO')} (+${p.filas_ult==null?'?':(p.filas-p.filas_ult).toLocaleString('es-CO')})</div>`:''}</td>
       <td style="font-size:12px;color:var(--muted)">${fecha(p.modificado)}</td>
       <td style="font-size:11px;color:var(--muted);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${h(p.ruta)}">${h(p.ruta.replace(/[^/]*$/,''))}</td>
       ${d.importable?`<td><a class="btn btn-primary btn-sm" href="leads_import.html?drive=${encodeURIComponent(p.ref)}&hoja=${encodeURIComponent(p.hoja)}">Importar →</a></td>`:''}
@@ -2613,7 +2614,7 @@ function renderPendientes(d){
     ?`<div style="overflow:auto;max-height:420px;"><table class="log-table" style="white-space:nowrap;">
         <thead><tr><th>Archivo</th><th>Hoja</th><th>Filas</th><th>Modificado</th><th>Carpeta</th>${d.importable?'<th></th>':''}</tr></thead>
         <tbody>${filas}</tbody></table></div>`
-    :'<p style="color:var(--green);font-size:13px;">Todas las hojas de encuesta del repositorio ya están importadas.</p>';
+    :'<p style="color:var(--green);font-size:13px;">Todas las hojas de encuesta del repositorio están importadas y sin cambios desde su última carga.</p>';
   const errs=d.errores.length
     ?`<details style="margin-top:10px;font-size:12px;color:var(--muted);"><summary>${d.errores.length} archivo(s) no se pudieron leer</summary>
         ${d.errores.map(e=>`<div>${h(e.ruta)} — ${h(e.error)}</div>`).join('')}</details>`:'';

@@ -279,7 +279,14 @@ function fuentePendientes(PDO $db): array
     $hojas = $db->query("SELECT f.ref, f.ruta, f.archivo, f.hoja, f.filas, f.modificado,
             EXISTS(SELECT 1 FROM import_log il
                    WHERE il.archivo COLLATE utf8mb4_general_ci = f.archivo COLLATE utf8mb4_general_ci
-                     AND il.hoja    COLLATE utf8mb4_general_ci = f.hoja    COLLATE utf8mb4_general_ci) AS importada
+                     AND il.hoja    COLLATE utf8mb4_general_ci = f.hoja    COLLATE utf8mb4_general_ci) AS importada,
+            (SELECT UNIX_TIMESTAMP(MAX(il.importado_en)) FROM import_log il
+              WHERE il.archivo COLLATE utf8mb4_general_ci = f.archivo COLLATE utf8mb4_general_ci
+                AND il.hoja    COLLATE utf8mb4_general_ci = f.hoja    COLLATE utf8mb4_general_ci) AS ult_carga,
+            (SELECT il.filas_proc FROM import_log il
+              WHERE il.archivo COLLATE utf8mb4_general_ci = f.archivo COLLATE utf8mb4_general_ci
+                AND il.hoja    COLLATE utf8mb4_general_ci = f.hoja    COLLATE utf8mb4_general_ci
+              ORDER BY il.id DESC LIMIT 1) AS filas_ult
         FROM import_fuente_hojas f
         WHERE f.es_encuesta = 1 AND f.fuente = $fuenteSql
         ORDER BY f.modificado DESC, f.archivo, f.hoja")->fetchAll();
@@ -295,9 +302,25 @@ function fuentePendientes(PDO $db): array
     }
     $hojas = array_values($unicas);
 
-    $pend = []; $imp = 0; $vacias = 0;
+    $pend = []; $imp = 0; $vacias = 0; $cambiadas = 0;
     foreach ($hojas as $h) {
-        if ((int)$h['importada']) { $imp++; continue; }
+        if ((int)$h['importada']) {
+            // Ya cargada, pero el archivo se guardó DESPUÉS de la última carga (margen de 1 min): puede traer
+            // registros nuevos. Se lista como pendiente «modificada»; el asistente cuenta los ids realmente nuevos.
+            // Y además tiene más filas que las procesadas en la última carga (re-guardar un libro toca la
+            // fecha de todas sus hojas aunque solo una haya crecido).
+            if ((int)$h['modificado'] > (int)$h['ult_carga'] + 60
+                && ($h['filas_ult'] === null || (int)$h['filas'] - 1 > (int)$h['filas_ult'])) {
+                $cambiadas++;
+                $pend[] = [
+                    'ref' => $h['ref'], 'archivo' => $h['archivo'], 'ruta' => $h['ruta'], 'hoja' => $h['hoja'],
+                    'filas' => (int)$h['filas'] - 1, 'modificado' => (int)$h['modificado'], 'copias' => $h['copias'],
+                    'cambiada' => true, 'ult_carga' => (int)$h['ult_carga'], 'filas_ult' => $h['filas_ult'] !== null ? (int)$h['filas_ult'] : null,
+                ];
+                continue;
+            }
+            $imp++; continue;
+        }
         if ((int)$h['filas'] <= 1) { $vacias++; continue; }   // solo encabezado: nada que importar
         $pend[] = [
             'ref' => $h['ref'], 'archivo' => $h['archivo'], 'ruta' => $h['ruta'], 'hoja' => $h['hoja'],
@@ -312,7 +335,7 @@ function fuentePendientes(PDO $db): array
         'revisado_en' => $rev,
         'raiz' => ENCUESTAS_FUENTE === 'gdrive' ? null : ENCUESTAS_RAIZ,
         'resumen' => [
-            'hojas_encuesta' => count($hojas), 'importadas' => $imp, 'pendientes' => count($pend),
+            'hojas_encuesta' => count($hojas), 'importadas' => $imp, 'pendientes' => count($pend), 'cambiadas' => $cambiadas,
             'archivos_pendientes' => $archivosPend, 'vacias' => $vacias, 'ilegibles' => count($errores),
         ],
         'pendientes' => $pend,
