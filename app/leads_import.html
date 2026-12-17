@@ -266,6 +266,14 @@ code{font-family:'Courier New',monospace;background:rgba(0,0,0,.3);padding:1px 5
     <div id="log-container" hidden><div class="spinner" style="margin:8px 0;"></div></div>
   </div>
 
+  <div class="card" id="card-nube">
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <span class="card-title" style="margin:0;">☁ Nube (Supabase)</span>
+      <span id="nube-estado" style="color:var(--muted);font-size:12px;flex:1;">Copia los datos locales a la web publicada (unos 10–15 min). Es manual.</span>
+      <button class="btn btn-primary btn-sm" id="nube-btn" onclick="actualizarNube()">☁ Actualizar la nube</button>
+    </div>
+  </div>
+
   <div class="card">
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
       <button type="button" id="pend-toggle" aria-expanded="false" aria-controls="pend-container" onclick="togglePendientes()"
@@ -2318,7 +2326,7 @@ document.getElementById('btn-confirm').addEventListener('click', async()=>{
 
 function renderImportResults(d){
   const res=d.results||[];
-  const syncMsg=d.sync_supabase==='iniciada'?`<p style="color:var(--muted);font-size:12px;margin:8px 0;">☁ La nube (Supabase) se está actualizando sola con estos registros; tarda unos 10–15 minutos. Avance en tools/supabase/sync_post_import.log.</p>`:'';
+  const syncMsg=d.nube_pendiente?`<p style="color:var(--muted);font-size:12px;margin:8px 0;">☁ Entraron registros nuevos. La nube (Supabase) aún no los tiene: pulsa «Actualizar la nube» en la pantalla de inicio de Importar cuando quieras publicarlos.</p>`:'';
   const totProc   = res.reduce((s,r)=>s+(r.procesadas||0),0);
   const totIns    = res.reduce((s,r)=>s+(r.insertadas||0),0);
   const totDupFile= res.reduce((s,r)=>s+(r.dup_file||0),0);
@@ -2575,6 +2583,32 @@ async function recargarPendientes(){
     pendCargado=true; renderPendientes(d);
   }catch{ /* silencioso: el usuario puede pulsar «Revisar repositorio» */ }
 }
+let nubeTimer=null;
+async function nubeEstado(){
+  const st=document.getElementById('nube-estado'), btn=document.getElementById('nube-btn');
+  try{
+    const d=await fetch(API+'?action=sync_supabase_estado').then(r=>r.json());
+    const ult=(d.log||[]).slice(-1)[0]||'';
+    if(d.en_curso){ btn.disabled=true; btn.textContent='Actualizando…'; st.textContent='Actualizando la nube… '+ult.substring(20); if(!nubeTimer) nubeTimer=setInterval(nubeEstado,15000); }
+    else{
+      btn.disabled=false; btn.textContent='☁ Actualizar la nube';
+      if(nubeTimer){ clearInterval(nubeTimer); nubeTimer=null; }
+      if(ult) st.textContent='Última actualización: '+ult;
+    }
+  }catch{ /* silencioso */ }
+}
+async function actualizarNube(){
+  if(!confirm('Se copiarán los datos locales a Supabase (la web publicada) y se recalculará su caché. Tarda unos 10–15 minutos y no afecta lo que estás haciendo aquí. ¿Continuar?')) return;
+  const st=document.getElementById('nube-estado');
+  try{
+    const d=await fetch(API+'?action=sync_supabase',{method:'POST'}).then(r=>r.json());
+    if(d.ok===false) throw new Error(d.error||'Error');
+    st.textContent=d.estado==='en_curso'?'Ya había una actualización en curso.':'Actualización iniciada…';
+    nubeEstado();
+  }catch(e){ st.textContent='No se pudo iniciar: '+e.message; }
+}
+nubeEstado();
+
 async function revisarRepositorio(){
   const btn=document.getElementById('pend-btn'), c=document.getElementById('pend-container');
   btn.disabled=true; btn.textContent='Revisando…';
@@ -2707,6 +2741,8 @@ if(window.ES_WEB){   // web de solo lectura: se quita lo que escribe y se explic
   document.querySelectorAll('#step-1 .card').forEach(c=>{
     const t=(c.querySelector('.card-title')||{}).textContent||'';
     if(/Subir archivo|Encuestas pendientes/.test(t)) c.style.display='none';
+  });
+  [document.getElementById('card-nube')].forEach(c=>{ if(c) c.style.display='none';
   });
 }
 </script>

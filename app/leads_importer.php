@@ -285,12 +285,11 @@ function clasificarTemaAuto(string $pregLower, array $temaKeywords): array {
 
 /**
  * Lanza en segundo plano la sincronización con Supabase (copiar datos, índices, claves y caché de la web).
- * Solo si SUPABASE_AUTOSYNC está en true (app/config_local.php, no versionado) y existe .env.supabase.
- * No espera ni bloquea la importación; el avance queda en tools/supabase/sync_post_import.log.
- * @return string 'iniciada' | 'desactivada' | 'no_disponible'
+ * Es MANUAL: solo la dispara el botón «Actualizar la nube» (action=sync_supabase); la importación no la lanza.
+ * No espera; el avance queda en tools/supabase/sync_post_import.log. Requiere .env.supabase.
+ * @return string 'iniciada' | 'no_disponible'
  */
 function lanzarSyncSupabase(): string {
-    if (!defined('SUPABASE_AUTOSYNC') || !SUPABASE_AUTOSYNC) return 'desactivada';
     $raiz = dirname(__DIR__);
     $script = $raiz . '/tools/supabase/sync_post_import.py';
     if (!is_file($script) || !is_file($raiz . '/.env.supabase')) return 'no_disponible';
@@ -2152,6 +2151,21 @@ try {
     }
 
     // ── REPOSITORIO DE ENCUESTAS: pendientes de importar ─────
+    // ── NUBE (Supabase): actualización manual ─────────────────
+    if ($action === 'sync_supabase') {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') errOut('Usar POST.', 405);
+        $lock = dirname(__DIR__) . '/tools/supabase/.sync.lock';
+        if (is_file($lock) && time() - filemtime($lock) < 3 * 3600) jsonOut(['ok' => true, 'estado' => 'en_curso']);
+        $r = lanzarSyncSupabase();
+        if ($r !== 'iniciada') errOut('No se pudo iniciar: falta .env.supabase o el script de sincronización.', 500);
+        jsonOut(['ok' => true, 'estado' => 'iniciada']);
+    }
+    if ($action === 'sync_supabase_estado') {
+        $dir = dirname(__DIR__) . '/tools/supabase';
+        $enCurso = is_file($dir . '/.sync.lock') && time() - filemtime($dir . '/.sync.lock') < 3 * 3600;
+        $lineas = is_file($dir . '/sync_post_import.log') ? array_slice(file($dir . '/sync_post_import.log', FILE_IGNORE_NEW_LINES), -6) : [];
+        jsonOut(['ok' => true, 'en_curso' => $enCurso, 'log' => $lineas]);
+    }
     if ($action === 'fuente_pendientes') {
         require_once __DIR__ . '/encuestas_fuente.php';
         jsonOut(fuentePendientes(getDB()));
@@ -3060,11 +3074,10 @@ try {
 
         // Pesos de estimación por subregión: se recalculan con los leads (con municipio) ya guardados
         try { recalcPesosEstimacion($db); } catch (\Exception $e) { /* no bloquear la importación */ }
-        // Si entró algún registro nuevo, la nube se actualiza sola (en segundo plano).
+        // La nube NO se actualiza sola: se avisa si hubo registros nuevos y se deja el botón «Actualizar la nube».
         $huboNuevos = false;
         foreach ($allResults as $r) { if (!empty($r['ok']) && (int)($r['insertadas'] ?? 0) > 0) { $huboNuevos = true; break; } }
-        $sync = $huboNuevos ? lanzarSyncSupabase() : 'sin_cambios';
-        jsonOut(['ok' => true, 'results' => $allResults, 'sync_supabase' => $sync]);
+        jsonOut(['ok' => true, 'results' => $allResults, 'nube_pendiente' => $huboNuevos]);
     } // end if ($action === 'import')
 
     // ── Enriquecer leads existentes ──────────────────────────────────────────
