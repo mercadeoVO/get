@@ -13,7 +13,7 @@ const textoDe = (xml) => { let t = ''; for (const m of xml.matchAll(/<t(?:\s[^>]
 /** Resuelve el nombre de hoja → ruta del xml dentro del zip y carga las cadenas compartidas. */
 function preparar(buffer, hoja) {
   const peq = unzipSync(new Uint8Array(buffer), {
-    filter: (f) => f.name === 'xl/workbook.xml' || f.name === 'xl/_rels/workbook.xml.rels' || f.name === 'xl/sharedStrings.xml',
+    filter: (f) => f.name === 'xl/workbook.xml' || f.name === 'xl/_rels/workbook.xml.rels' || f.name === 'xl/sharedStrings.xml' || f.name === 'xl/styles.xml',
   });
   if (!peq['xl/workbook.xml']) throw new Error('El archivo no parece un .xlsx válido.');
   const wb = strFromU8(peq['xl/workbook.xml']);
@@ -36,7 +36,24 @@ function preparar(buffer, hoja) {
     const xml = strFromU8(peq['xl/sharedStrings.xml']);
     for (const m of xml.matchAll(/<si>([\s\S]*?)<\/si>|<si\/>/g)) compartidas.push(m[1] ? textoDe(m[1]) : '');
   }
-  return { ruta, compartidas };
+  // Formato numérico de cada estilo (cellXfs): sirve para reconocer las celdas de fecha.
+  const numFmtIds = [];
+  if (peq['xl/styles.xml']) {
+    const st = strFromU8(peq['xl/styles.xml']).replace(/^\uFEFF/, '');
+    const bloque = (st.match(/<cellXfs[\s\S]*?<\/cellXfs>/) || [''])[0];
+    for (const m of bloque.matchAll(/<xf\s[^>]*?>|<xf\s[^>]*?\/>/g)) numFmtIds.push(parseInt((m[0].match(/\bnumFmtId="(\d+)"/) || [])[1] || '0', 10));
+  }
+  return { ruta, compartidas, numFmtIds };
+}
+
+const esFormatoFecha = (id) => (id >= 14 && id <= 22) || (id >= 27 && id <= 36) || (id >= 45 && id <= 47) || (id >= 50 && id <= 58);
+/** Serie de Excel → «Y-m-d» o «Y-m-d H:i:s» (misma conversión que el lector PHP, para que los datos coincidan). */
+export function serieAFecha(serie) {
+  const unix = Math.round(((serie > 60 ? serie - 1 : serie) - 25569) * 86400);
+  const d = new Date(unix * 1000), p = (n) => String(n).padStart(2, '0');
+  const f = `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+  const h = d.getUTCHours(), mi = d.getUTCMinutes(), se = d.getUTCSeconds();
+  return h || mi || se ? `${f} ${p(h)}:${p(mi)}:${p(se)}` : f;
 }
 
 function valorCelda(attrs, inner, compartidas) {
@@ -218,4 +235,76 @@ export function esEstructuraEncuesta(encabezado) {
   }
   if (!n.has('id') || !n.has('created time')) return false;
   return ['ad id', 'adset id', 'campaign id', 'form id'].some((k) => n.has(k));
+}
+
+/**
+ * Filas de datos de una hoja, de la posición `desde` (base 0, sin contar el encabezado ni las filas vacías)
+ * hasta `desde + cantidad`. Cada fila es un arreglo por índice de columna. Recorre en streaming y deja de
+ * decodificar cuando ya reunió el lote. Devuelve { encabezados, filas, hayMas }.
+ */
+export async function leerFilas(buffer, hoja, desde = 0, cantidad = Infinity) {
+  const { ruta, compartidas, numFmtIds } = preparar(buffer, hoja);
+  const valor = (attrs, inner) => {
+    const v = valorCelda(attrs, inner, compartidas);
+    if (v === null || !/^-?\d+(\.\d+)?$/.test(v)) return v;
+    const t = (attrs.match(/\bt="([^"]*)"/) || [])[1];
+    if (t) return v;   // texto, booleano o error: sin conversión
+    const est = (attrs.match(/\bs="(\d+)"/) || [])[1];
+    if (est !== undefined && esFormatoFecha(numFmtIds[Number(est)]) && Number(v) > 1) return serieAFecha(Number(v));
+    return v;
+  };
+  const dec = new TextDecoder('utf-8');
+  let resto = '', encabezados = null, pos = 0, hayMas = false;
+  const filas = [];
+  const fin = () => filas.length >= cantidad;
+
+  const celdasDe = (xmlFila) => {
+    const celdas = new Map();
+    for (const m of xmlFila.matchAll(/<c\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const ref = (m[1].match(/\br="([A-Z]+)\d+"/) || [])[1];
+      if (ref) celdas.set(colIdx(ref), valor(m[1], m[2]));
+    }
+    return celdas;
+  };
+  const procesarFila = (xmlFila) => {
+    if (!encabezados) {
+      const c = celdasDe(xmlFila); const max = Math.max(-1, ...c.keys());
+      encabezados = Array.from({ length: max + 1 }, (_, i) => c.get(i) ?? null);
+      return;
+    }
+    if (!xmlFila.includes('<v>') && !xmlFila.includes('<is>')) return;
+    if (fin()) { hayMas = true; return; }
+    if (pos++ < desde) return;
+    const c = celdasDe(xmlFila);
+    if (![...c.values()].some((v) => v !== null && String(v) !== '')) { pos--; return; }
+    const max = Math.max(encabezados.length - 1, ...c.keys());
+    filas.push(Array.from({ length: max + 1 }, (_, i) => c.get(i) ?? null));
+  };
+  const trozo = (texto) => {
+    resto += texto; let i;
+    while ((i = resto.indexOf('</row>')) >= 0) {
+      const ini = resto.lastIndexOf('<row', i);
+      if (ini >= 0) procesarFila(resto.slice(ini, i));
+      resto = resto.slice(i + 6);
+    }
+    if (resto.length > 5_000_000) resto = resto.slice(-1_000_000);
+  };
+  await new Promise((ok, fallo) => {
+    const uz = new Unzip((archivo) => {
+      if (archivo.name !== ruta) return;
+      archivo.ondata = (err, datos, ultimo) => {
+        if (err) return fallo(err);
+        if (!(fin() && hayMas)) trozo(dec.decode(datos, { stream: !ultimo }));
+        if (ultimo) ok();
+      };
+      archivo.start();
+    });
+    uz.register(UnzipInflate);
+    try {
+      const u8 = new Uint8Array(buffer);
+      for (let o = 0; o < u8.length; o += 1 << 20) uz.push(u8.subarray(o, Math.min(o + (1 << 20), u8.length)), o + (1 << 20) >= u8.length);
+    } catch (e) { fallo(e); }
+  });
+  if (!encabezados) throw new Error(`La hoja «${hoja}» está vacía.`);
+  return { encabezados, filas, hayMas };
 }

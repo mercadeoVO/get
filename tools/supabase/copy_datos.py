@@ -13,7 +13,9 @@ Uso:
   python tools/supabase/copy_datos.py --only c98_geo         # una sola BD
   python tools/supabase/copy_datos.py --reset                # borra los schemas EN SUPABASE y recrea
 """
-import argparse, io, os, re, sys, time
+import argparse
+import os
+import sys, io, os, re, sys, time
 import pymysql
 from conexion import conectar_mysql, conectar_pg
 
@@ -87,6 +89,24 @@ def main():
     pc.execute("create extension if not exists postgis with schema extensions")
     wanted = [args.only] if args.only else SCHEMAS
     only_tables = set(args.tables.split(",")) if args.tables else None
+
+    # Guardia: desde que la web puede importar, Supabase puede tener cargas que el local no tiene.
+    # Copiar el local encima las borraría: se aborta si Supabase trae importaciones que faltan en el local.
+    if "c98_get" in wanted and not args.schema_only and not os.environ.get("COPIA_FORZAR_BORRAR_NUBE"):
+        try:
+            pc.execute("select id from c98_get.import_log")
+            en_nube = {r[0] for r in pc.fetchall()}
+        except Exception:
+            pg.rollback()
+            en_nube = set()
+        mc.execute("select id from c98_get.import_log")
+        en_local = {r[0] for r in mc.fetchall()}
+        solo_nube = sorted(en_nube - en_local)
+        if solo_nube:
+            print(f"ABORTADO: Supabase tiene {len(solo_nube)} importación(es) que el local no tiene (ids {solo_nube[:10]}). "
+                  "Copiar el local las borraría. Primero hay que traer esos datos al local, o definir COPIA_FORZAR_BORRAR_NUBE=1 "
+                  "si de verdad quieres reemplazar la nube por el local.", file=sys.stderr)
+            sys.exit(3)
 
     for schema in wanted:
         if args.reset:

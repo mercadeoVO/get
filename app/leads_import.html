@@ -2599,6 +2599,90 @@ async function verificarNuevosPend(btn){
   }catch(e){ res.style.color='var(--red)'; res.textContent=e.message; btn.textContent='Reintentar'; }
   finally{ btn.disabled=false; }
 }
+// ── Web: importar una hoja del repositorio directamente a Supabase, por lotes ──────────────────
+let _mpiosWeb=null;
+async function postJson(accion,datos){
+  const resp=await fetch(API+'?action='+accion,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(datos)});
+  const raw=await resp.text(); let d; try{ d=JSON.parse(raw); }catch{ throw new Error(`El servidor respondió ${resp.status} (${raw.replace(/\s+/g,' ').slice(0,80)}). Puede haber superado el tiempo máximo; lo ya escrito queda guardado y puedes reanudar.`); }
+  if(d.ok===false) throw new Error(d.error||'Error');
+  return d;
+}
+function importarWeb(btn){
+  const tr=btn.closest('tr'); const ya=tr.nextElementSibling;
+  if(ya&&ya.classList.contains('imp-panel')){ if(!ya._ocupado) ya.remove(); return; }
+  const p=document.createElement('tr'); p.className='imp-panel';
+  p.innerHTML=`<td colspan="6" style="background:rgba(59,130,246,.06);padding:14px;white-space:normal;">
+    <div class="ip-estado" style="font-size:13px;"><div class="spinner" style="margin:4px 0;"></div> Analizando una muestra de la hoja…</div>
+    <div class="ip-cfg" style="margin-top:10px;display:none;gap:14px;flex-wrap:wrap;align-items:center;font-size:12px;">
+      <label>Municipio por defecto <input class="ip-mpio" list="dl-mpios" placeholder="(ninguno)" style="min-width:230px;"></label>
+      <label><input type="checkbox" class="ip-auto"> Tomar el municipio del nombre del adset</label>
+      <label><input type="checkbox" class="ip-regla"> Subregión = primer segmento del adset</label>
+      <button class="btn btn-outline btn-sm ip-prob">Actualizar vista previa</button>
+    </div>
+    <div class="ip-acc" style="margin-top:12px;display:none;gap:10px;align-items:center;">
+      <button class="btn btn-primary btn-sm ip-go">Importar</button><span class="ip-prog" style="font-size:12px;color:var(--muted);"></span>
+    </div></td>`;
+  tr.after(p);
+  const E=s=>p.querySelector(s), est=E('.ip-estado'), n=x=>Number(x||0).toLocaleString('es-CO');
+  const datos={ref:btn.dataset.ref,hoja:btn.dataset.hoja,archivo:btn.dataset.archivo};
+  let cfg=null; const estado={desde:0,importId:null,nullMeta:0,ins:0,dup:0,proc:0,cfg:null};
+  const leerCfg=()=>{
+    const t=E('.ip-mpio').value.trim(), m=t.match(/\((\d{5})\)\s*$/);
+    const md=m?(_mpiosWeb.find(x=>x.id===m[1])||null):null;
+    return {extracciones:E('.ip-regla').checked?[{from:'adset_name',delimiter:'_',position:0,target:'subregion'}]:[],
+            autoGeo:E('.ip-auto').checked?{levels:['municipio'],source:'adset_name'}:null,
+            mpioDefault:md?{id:md.id,nombre:md.nombre,departamento:md.departamento}:null};
+  };
+  const pintaCfg=c=>{
+    E('.ip-regla').checked=!!(c.extracciones&&c.extracciones.length); E('.ip-auto').checked=!!c.autoGeo;
+    E('.ip-mpio').value=c.mpioDefault?`${c.mpioDefault.nombre} — ${c.mpioDefault.departamento} (${c.mpioDefault.id})`:'';
+  };
+  const resumen=(d,extra)=>{
+    est.style.color=''; est.innerHTML=`<b>Vista previa</b> (primeras ${n(d.muestra)} filas): <b style="color:#16a34a">${n(d.nuevas)} nuevas</b> · ${n(d.ya_estan)} ya están${d.sin_ids_meta?` · ${n(d.sin_ids_meta)} sin ids de Meta (se omiten)`:''}<br>
+      Con municipio <b>${d.con_municipio_pct}%</b> · con departamento ${d.con_depto_pct}% · con sexo ${d.con_sexo_pct}% · con edad ${d.con_edad_pct}%${d.preguntas?` · ${d.preguntas} pregunta(s) de encuesta`:''}
+      ${extra||''}`;
+  };
+  (async()=>{
+    try{
+      if(!_mpiosWeb){ _mpiosWeb=(await postJson('geo_municipios',{})).municipios;
+        if(!document.getElementById('dl-mpios')){ const dl=document.createElement('datalist'); dl.id='dl-mpios';
+          dl.innerHTML=_mpiosWeb.map(m=>`<option value="${h(m.nombre)} — ${h(m.departamento)} (${m.id})">`).join(''); document.body.appendChild(dl); } }
+      const d=await postJson('importar_preview',datos); cfg=d.config; pintaCfg(cfg);
+      resumen(d,d.tiene_carga_previa
+        ?`<div style="margin-top:6px;color:var(--muted);">La configuración se tomó de la carga anterior de esta misma hoja y reproduce su ubicación en un <b>${d.coincidencia}%</b>. Revísala si cambió el contenido.</div>`
+        :`<div style="margin-top:6px;color:#f97316;">Hoja sin carga previa: se usa la configuración estándar. Revisa el porcentaje con municipio y elige un municipio por defecto si hace falta.</div>`);
+      E('.ip-cfg').style.display='flex'; E('.ip-acc').style.display='flex';
+      E('.ip-go').textContent=`Importar ${n(btn.dataset.filas)} filas`;
+    }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; }
+  })();
+  E('.ip-prob').onclick=async()=>{
+    const b=E('.ip-prob'); b.disabled=true; b.textContent='Calculando…';
+    try{ const d=await postJson('importar_probar',{...datos,config:leerCfg()}); resumen(d); }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; }
+    b.disabled=false; b.textContent='Actualizar vista previa';
+  };
+  E('.ip-go').onclick=async()=>{
+    const go=E('.ip-go'), prog=E('.ip-prog'); go.disabled=true; p._ocupado=true; prog.style.color='var(--muted)';
+    E('.ip-prob').disabled=true; const cfgFija=estado.cfg||(estado.cfg=leerCfg());
+    let tam=2500;
+    try{
+      for(;;){
+        go.textContent='Importando…'; const t=Date.now();
+        const d=await postJson('importar_lote',{...datos,config:cfgFija,desde:estado.desde,import_id:estado.importId,null_meta:estado.nullMeta,tam});
+        estado.importId=d.import_id; estado.desde=d.siguiente; estado.nullMeta=d.null_meta;
+        estado.ins+=d.lote.insertadas; estado.dup+=d.lote.duplicadas; estado.proc+=d.lote.procesadas;
+        prog.innerHTML=`Fila ${n(estado.desde)} de ${n(btn.dataset.filas)} · <b style="color:#16a34a">${n(estado.ins)} nuevos</b> · ${n(estado.dup)} duplicados`;
+        const seg=(Date.now()-t)/1000; tam=Math.round(Math.min(6000,Math.max(500,seg>35?tam*0.6:seg<15?tam*1.4:tam)));
+        if(!d.hay_mas) break;
+      }
+      est.style.color='#16a34a'; est.innerHTML=`<b>Importación terminada</b> (import #${estado.importId}): ${n(estado.proc)} filas procesadas · ${n(estado.ins)} nuevos · ${n(estado.dup)} duplicados.
+        <div style="color:var(--muted);margin-top:4px;">Segmentación y Analítica pueden tardar más en su primera consulta hasta que se recalcule la caché de la nube.</div>`;
+      go.textContent='Listo'; p._ocupado=false; E('.ip-cfg').style.display='none'; loadLogs(); recargarPendientes();
+    }catch(e){
+      prog.style.color='var(--red)'; prog.textContent=e.message; go.disabled=false; p._ocupado=false;
+      go.textContent=estado.importId?`Reanudar desde la fila ${n(estado.desde)}`:'Reintentar';
+    }
+  };
+}
 let nubeTimer=null;
 async function nubeEstado(){
   const st=document.getElementById('nube-estado'), btn=document.getElementById('nube-btn');
@@ -2672,7 +2756,7 @@ function renderPendientes(d){
       <td style="font-size:12px;color:var(--muted)">${fecha(p.modificado)}</td>
       <td style="font-size:11px;color:var(--muted);word-break:break-word;" title="${h(p.ruta)}">${h(p.ruta.replace(/[^/]*$/,''))}</td>
       ${d.importable?`<td><a class="btn btn-primary btn-sm" href="leads_import.html?drive=${encodeURIComponent(p.ref)}&hoja=${encodeURIComponent(p.hoja)}">Importar →</a></td>`
-        :`<td style="white-space:normal;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" onclick="verificarNuevosPend(this)">Verificar nuevos</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
+        :`<td style="white-space:normal;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" onclick="verificarNuevosPend(this)">Verificar nuevos</button> <button class="btn btn-primary btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" data-archivo="${h(p.archivo)}" data-filas="${p.filas}" onclick="importarWeb(this)">Importar…</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
     </tr>`).join('');
   const tabla=d.pendientes.length
     ?`<div style="overflow-x:hidden;overflow-y:auto;max-height:480px;"><table class="log-table pend-tabla" style="width:100%;table-layout:fixed;white-space:normal;">
@@ -2767,8 +2851,8 @@ loadTemasPendientesCount();
 </script>
 <script>
 if(window.ES_WEB){   // web: por ahora solo consulta (importar desde la nube llega por fases)
-  document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: revisar y verificar; importar, por ahora en local.</b>
-  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Aquí puedes <b>revisar Drive</b> (botón «Revisar repositorio») para ver qué hojas están pendientes o cambiaron, y <b>verificar cuántos registros nuevos</b> trae cada una. Subir archivos e importar todavía se hacen en <code>http://localhost/get/</code>.</p></div>`);
+  document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: importar hojas del repositorio de Drive.</b>
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Pulsa «Revisar repositorio» para ver qué hojas están pendientes o cambiaron; «Verificar nuevos» cuenta los registros nuevos y «Importar…» los carga directo a la nube (solo administradores). Subir un archivo propio, el mapeo manual de columnas y los temas siguen haciéndose en <code>http://localhost/get/</code>.</p></div>`);
   document.querySelectorAll('#step-1 .card').forEach(c=>{
     const t=(c.querySelector('.card-title')||{}).textContent||'';
     if(/Subir archivo/.test(t)) c.style.display='none';

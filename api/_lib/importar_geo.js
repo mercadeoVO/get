@@ -2,7 +2,7 @@
 // aplicarAliasUbicacionAntioquia, resolverGrupoEstimacion y los lookups sobre c98_geo).
 // Las dimensiones (≈6.000 filas) se cargan una vez en memoria: no hay una consulta por lead.
 import { query } from './db.js';
-import { normalizeGeoStr } from './importar_norm.js';
+import { normalizeGeoStr, normalizeSexo, normalizeRangoEdad } from './importar_norm.js';
 
 const GEO_MPIO_ALIASES = {
   'MEDELLIN': ['Medellín', 'Antioquia', 'Valle de Aburrá'], 'CALI': ['Santiago de Cali', 'Valle del Cauca', null],
@@ -208,4 +208,82 @@ export function resolverGrupoEstimacion(g, lead) {
   if (!vacio(lead._grupo_est)) return String(lead._grupo_est);
   const sub = txt(lead.subregion).trim();
   return sub !== '' ? subregionIdPorNombre(g, sub, txt(lead.geo_departamento).trim()) : null;
+}
+
+// ── Extracción desde adset_name / campaign_name (opt-in en el wizard del PHP) ─────────────────────
+const GEO_ZONAS = ['NORTE', 'SUR', 'ORIENTE', 'OCCIDENTE', 'OCCIDENTAL', 'ORIENTAL', 'CENTRO', 'NOROCCIDENTE', 'NORORIENTE', 'SUROCCIDENTE',
+  'SURORIENTE', 'CENTRORIENTE', 'CENTROCCIDENTE', 'LADERA', 'PACIFICO'];
+const titulo = (s) => s.toLowerCase().replace(/(^|[^\p{L}\p{N}])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+
+function lookupComunaConMpio(g, nomComuna, nomMpio) {
+  if (!lenOk(nomComuna, 2)) return null; const qc = N(nomComuna), qm = N(nomMpio);
+  const c = g.com.find((x) => x.mpio && x._n.includes(qc) && (x.mpio._n.includes(qm) || (x.mpio._a !== null && x.mpio._a.includes(qm))));
+  return c ? { nom_comuna: c.nombre } : null;
+}
+function lookupBarrioScoped(g, nomBarrio, nomMpio) {
+  if (!lenOk(nomBarrio, 3)) return null; const qb = N(nomBarrio), qm = N(nomMpio);
+  const b = g.bar.find((x) => x.mpio && x.comuna?.zona && x._n.includes(qb) && (x.mpio._n.includes(qm) || (x.mpio._a !== null && x.mpio._a.includes(qm))));
+  return b ? { nom_barrio: b.nombre } : null;
+}
+
+export function parseAdsetForGeo(g, s) {
+  const result = {};
+  let m = s.match(/\(([^)]+)\)/);
+  if (m) {
+    const city = m[1].trim();
+    if (normalizeGeoStr(city) !== 'SC') { const geo = lookupGeoByName(g, city); if (geo) result._geo = geo; }
+  }
+  if (!result._geo?.nom_dpto) {
+    const md = s.match(/^[^-]+-([^(]+)\(/);
+    if (md) {
+      const cand = md[1].replaceAll('_', ' ').trim();
+      if ([...cand].length >= 3) {
+        const d = lookupDepartamentoByName(g, cand);
+        if (d) result._geo = { ...(result._geo ? {} : { nom_mpio: null, nom_subregion: null, nom_zona: null }), ...(result._geo || {}), nom_dpto: d.nom_dpto };
+      }
+    }
+  }
+  if ((m = s.match(/(?<!\d)(\d{2,3})\s*(?:a|-)\s*\d{2,3}\+?(?!\d)/i))) { const ag = normalizeRangoEdad(m[0]); if (ag) result.rango_edad = ag; }
+  else if ((m = s.match(/(?<!\d)(\d{2,3})\+/i))) { const ag = normalizeRangoEdad(m[0]); if (ag) result.rango_edad = ag; }
+
+  const parts = s.split(/[_\-\/\s]+/).filter(Boolean);
+  for (let part of parts) {
+    part = part.replace(/\([^)]*\)/g, '').trim();
+    if (!part || part === '0') continue;
+    if (/^\d{5,}$/.test(part)) continue;
+    if (result.sexo === undefined) { const sx = normalizeSexo(part); if (sx) { result.sexo = sx; continue; } }
+    if (result.zona === undefined) {
+      const pn = normalizeGeoStr(part);
+      if (GEO_ZONAS.includes(pn)) { result.zona = titulo(pn); continue; }
+    }
+    if (!result._geo && [...part].length >= 4 && !/^\d/.test(part)) { const geo = lookupGeoByName(g, part); if (geo) result._geo = geo; }
+  }
+  const nomMpio = result._geo?.nom_mpio ?? null;
+  if (nomMpio) {
+    for (let part of parts) {
+      part = part.replace(/\([^)]*\)/g, '').trim();
+      if ([...part].length < 3) continue;
+      if (result.comuna_localidad === undefined) { const c = lookupComunaConMpio(g, part, nomMpio); if (c) { result.comuna_localidad = c.nom_comuna; continue; } }
+      if (result.barrio === undefined) { const b = lookupBarrioScoped(g, part, nomMpio); if (b) result.barrio = b.nom_barrio; }
+    }
+  }
+  return result;
+}
+
+export function autoParseLeadGeo(g, lead, levels, source) {
+  if (!levels?.length) return false;
+  const srcVal = txt(lead[source]).trim(); if (srcVal === '') return false;
+  let enriched = false; const p = parseAdsetForGeo(g, srcVal);
+  if (p._geo) {
+    const geo = p._geo;
+    if (levels.includes('municipio') && vacio(lead.municipio) && geo.nom_mpio) { lead.municipio = geo.nom_mpio; enriched = true; }
+    if (levels.includes('subregion') && vacio(lead.subregion) && geo.nom_subregion) { lead.subregion = geo.nom_subregion; enriched = true; }
+    if (levels.includes('geo_departamento') && vacio(lead.geo_departamento) && geo.nom_dpto) { lead.geo_departamento = geo.nom_dpto; enriched = true; }
+  }
+  if (levels.includes('zona') && vacio(lead.zona) && p.zona !== undefined) { lead.zona = p.zona; enriched = true; }
+  if (levels.includes('comuna_localidad') && vacio(lead.comuna_localidad) && p.comuna_localidad !== undefined) { lead.comuna_localidad = p.comuna_localidad; enriched = true; }
+  if (levels.includes('barrio') && vacio(lead.barrio) && p.barrio !== undefined) { lead.barrio = p.barrio; enriched = true; }
+  if (vacio(lead.sexo) && p.sexo !== undefined) { lead.sexo = p.sexo; enriched = true; }
+  if (vacio(lead.rango_edad) && p.rango_edad !== undefined) { lead.rango_edad = p.rango_edad; enriched = true; }
+  return enriched;
 }

@@ -45,6 +45,15 @@ for s, t, idx, nonuniq, itype, cols in indices:
     pc.execute(f'create {"" if nonuniq else "unique "}index if not exists "{name}" on {s}."{t}" ({colsql})')
     print(f"índice {s}.{name} ({time.time()-t0:.1f}s)")
 
+# Importador web (api/_lib/importar_db.js): busca leads por id de Meta y por email, y calcula MAX(id) de respuestas.
+# Sin estos índices cada lote tardaba 10+ s (plan Pro: hay espacio).
+for sql, nombre in [
+    ('create index if not exists import_log_leads_idx_id on c98_get.import_log_leads (id)', 'import_log_leads(id)'),
+    ('create index if not exists import_log_leads_idx_email on c98_get.import_log_leads (email)', 'import_log_leads(email)'),
+    ('create unique index if not exists import_log_leads_respuestas_uq_id on c98_get.import_log_leads_respuestas (id)', 'respuestas(id)'),
+]:
+    t0 = time.time(); pc.execute(sql); print(f"índice importador web {nombre} ({time.time()-t0:.1f}s)")
+
 pc.execute('create index if not exists geo_geometry_geom_gist on c98_geo.geo_geometry using gist (geom)')
 print("índice GiST geo_geometry.geom")
 

@@ -6,7 +6,10 @@ import { createHash } from 'node:crypto';
 import { query, queryOne, getPool, paramBag } from './_lib/db.js';
 import { requireUser } from './_lib/auth.js';
 import { driveConfigurado, descargar as descargarDrive, listarArbol as listarArbolDrive } from './_lib/drive.js';
-import { leerColumna as leerColumnaXlsx, leerHojas as leerHojasXlsx, esEstructuraEncuesta } from './_lib/xlsx.js';
+import { leerColumna as leerColumnaXlsx, leerHojas as leerHojasXlsx, leerFilas as leerFilasXlsx, esEstructuraEncuesta } from './_lib/xlsx.js';
+import { tiposDeColumna, construirLeads, construirDiccionarioNombres } from './_lib/importar.js';
+import { cargarGeo } from './_lib/importar_geo.js';
+import { cargarReferencias, crearImportacion, escribirLote, cerrarImportacion } from './_lib/importar_db.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
 
 const T = 'c98_get';
@@ -375,6 +378,85 @@ export const ACCIONES = {
   },
 
 
+
+
+  // ── Importar desde la web (fase 3): solo administradores. Lee la hoja de Drive y la escribe en Supabase por lotes. ──
+  // Municipios para elegir el «municipio por defecto» de la hoja.
+  async geo_municipios() {
+    const g = await cargarGeo();
+    return { ok: true, municipios: g.mun.map((m) => ({ id: m.id, nombre: m.nombre, departamento: g.depPorId.get(m.id_departamento)?.nombre || '' })) };
+  },
+
+  // Vista previa: lee una muestra, propone la configuración que mejor reproduce la carga anterior de la misma hoja
+  // y cuenta cuántos registros serían nuevos y cuántos quedarían con municipio.
+  async importar_preview({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const { ref, hoja, archivo } = body;
+    if (!ref || !hoja) return { __status: 400, ok: false, error: 'Falta ref u hoja.' };
+    if (!driveConfigurado()) return { __status: 503, ok: false, error: 'Drive no está configurado en la web.' };
+    const t0 = Date.now();
+    const { buffer } = await descargarCacheado(ref);
+    const { encabezados, filas } = await leerFilasXlsx(buffer, hoja, 0, 3000);
+    const tipos = tiposDeColumna(encabezados);
+    const geo = await cargarGeo(); const refs = await referencias();
+    const dic = construirDiccionarioNombres(refs.dicFilas);
+    const ids = []; 
+    const previa = archivo ? await queryOne(`SELECT id FROM ${T}.import_log WHERE archivo = $1 AND hoja = $2 AND COALESCE(tipo,'leads') = 'leads' ORDER BY id DESC LIMIT 1`, [archivo, hoja]) : null;
+    const REGLA = [{ from: 'adset_name', delimiter: '_', position: 0, target: 'subregion' }];
+    let mejor = { extracciones: [], autoGeo: { levels: ['municipio'], source: 'adset_name' }, mpioDefault: null }, coincidencia = null, dominante = null;
+    if (previa) {
+      const prev = await query(`SELECT id, id_geo FROM ${T}.import_log_leads WHERE import_id = $1`, [previa.id]);
+      const pm = new Map(prev.map((x) => [x.id, x.id_geo ?? null]));
+      const cont = new Map(); for (const x of prev) if ((x.id_geo || '').length >= 5) cont.set(x.id_geo.slice(0, 5), (cont.get(x.id_geo.slice(0, 5)) || 0) + 1);
+      const top = [...cont.entries()].sort((a, b) => b[1] - a[1])[0];
+      const m = top ? geo.munPorId.get(top[0]) : null;
+      if (m) dominante = { id: m.id, nombre: m.nombre, departamento: geo.depPorId.get(m.id_departamento)?.nombre || '' };
+      let mejorPct = -1;
+      for (const ex of [[], REGLA]) for (const auto of [null, { levels: ['municipio'], source: 'adset_name' }]) for (const md of [null, dominante]) {
+        const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: dic, tipoImport: 'leads', extracciones: ex, autoGeo: auto, mpioDefault: md });
+        let ok = 0, n = 0; for (const { lead } of r.leads) { if (!pm.has(lead.id)) continue; n++; if ((lead.id_geo ?? null) === pm.get(lead.id)) ok++; }
+        if (!n) continue;
+        const pct = ok / n;
+        if (pct > mejorPct + 1e-9) { mejorPct = pct; mejor = { extracciones: ex, autoGeo: auto, mpioDefault: md }; coincidencia = Math.round(pct * 1000) / 10; }
+      }
+    }
+    return { ok: true, ...(await resumenConfig(encabezados, filas, tipos, mejor, geo, dic, T)), config: mejor, coincidencia, tiene_carga_previa: Boolean(previa), dominante,
+      columnas: encabezados.map((h, i) => ({ h, tipo: tipos[i] })).filter((c) => c.h !== null && c.tipo !== '__skip' && c.tipo !== '__eav').map((c) => `${c.h} → ${c.tipo}`),
+      preguntas: tipos.filter((t) => t === '__eav').length, ms: Date.now() - t0 };
+  },
+
+  // Cuenta resultados con una configuración dada (sin escribir). Sirve para ver el efecto de cambiar el municipio por defecto.
+  async importar_probar({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const { ref, hoja, config } = body;
+    const { buffer } = await descargarCacheado(ref);
+    const { encabezados, filas } = await leerFilasXlsx(buffer, hoja, 0, 3000);
+    const geo = await cargarGeo(); const refs = await referencias();
+    return { ok: true, ...(await resumenConfig(encabezados, filas, tiposDeColumna(encabezados), config || {}, geo, construirDiccionarioNombres(refs.dicFilas), T)) };
+  },
+
+  // Importa un lote de filas [desde, desde+tam). El navegador repite hasta que hay_mas = false.
+  async importar_lote({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const { ref, hoja, archivo, config = {}, tam = 2500 } = body;
+    let { import_id: importId = null, desde = 0, null_meta: nullMeta = 0 } = body;
+    if (!ref || !hoja || !archivo) return { __status: 400, ok: false, error: 'Falta ref, hoja o archivo.' };
+    if (!driveConfigurado()) return { __status: 503, ok: false, error: 'Drive no está configurado en la web.' };
+    const t0 = Date.now();
+    const { buffer } = await descargarCacheado(ref);
+    const { encabezados, filas, hayMas } = await leerFilasXlsx(buffer, hoja, Number(desde), Math.min(Math.max(Number(tam) || 2500, 200), 6000));
+    const tipos = tiposDeColumna(encabezados);
+    const geo = await cargarGeo(); const refs = await referencias();
+    const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: construirDiccionarioNombres(refs.dicFilas), tipoImport: 'leads',
+      extracciones: config.extracciones || [], autoGeo: config.autoGeo || null, mpioDefault: config.mpioDefault || null });
+    if (!importId) importId = await crearImportacion({ archivo, hoja, notas: 'Importado desde la web', urlArchivo: `https://drive.google.com/file/d/${ref}/view` });
+    const w = await escribirLote(importId, r.leads, refs, { proc: r.proc, dupFile: r.dupFile });
+    nullMeta = Number(nullMeta) + r.nullMeta;
+    if (!hayMas) await cerrarImportacion(importId, { nullMeta });
+    const leidas = filas.length;
+    return { ok: true, import_id: importId, siguiente: Number(desde) + leidas, hay_mas: hayMas, null_meta: nullMeta,
+      lote: { leidas, procesadas: r.proc, insertadas: w.ins, duplicadas: r.dupFile + w.dupDb, sin_ids_meta: r.nullMeta, respuestas: w.respuestas, preguntas_nuevas: w.preguntasNuevas }, ms: Date.now() - t0 };
+  },
 
   // Revisa el repositorio de Drive desde la web y actualiza import_fuente_hojas (port de fuenteEscanear).
   // Cada llamada procesa los archivos nuevos o modificados que quepan en el presupuesto de tiempo y responde
@@ -752,9 +834,37 @@ async function exportarCsv(req, res, body) {
   res.end();
 }
 
+
+// ── Importar desde la web: ayudas ─────────────────────────────────────────────────────────────
+function soloAdmin(req) {
+  const u = req && req._user;
+  return u && u.rol === 'admin' ? null : { __status: 403, ok: false, error: 'Importar desde la web es solo para administradores.' };
+}
+let _refs = null;   // referencias (candidatos, temas, diccionario de nombres): cuestan unos segundos, se reutilizan
+async function referencias() {
+  if (_refs && Date.now() - _refs.t < 10 * 60_000) return _refs.v;
+  const v = await cargarReferencias(); _refs = { t: Date.now(), v }; return v;
+}
+let _arch = null;   // última hoja descargada: los lotes de una misma importación llegan seguidos a la misma instancia
+async function descargarCacheado(ref) {
+  if (_arch && _arch.ref === ref && Date.now() - _arch.t < 5 * 60_000) return _arch.v;
+  _arch = null; const v = await descargarDrive(ref); _arch = { ref, t: Date.now(), v }; return v;
+}
+async function resumenConfig(encabezados, filas, tipos, cfg, geo, dic, T) {
+  const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: dic, tipoImport: 'leads', extracciones: cfg.extracciones || [], autoGeo: cfg.autoGeo || null, mpioDefault: cfg.mpioDefault || null });
+  const ids = r.leads.map((x) => x.lead.id); let existentes = 0;
+  for (let i = 0; i < ids.length; i += 5000) existentes += Number((await queryOne(`SELECT count(*) AS n FROM ${T}.import_log_leads WHERE id = ANY($1::text[])`, [ids.slice(i, i + 5000)])).n);
+  const n = r.leads.length || 1, c = (f) => r.leads.filter((x) => f(x.lead)).length;
+  return { muestra: filas.length, validas: r.leads.length, ya_estan: existentes, nuevas: r.leads.length - existentes, sin_ids_meta: r.nullMeta,
+    con_municipio_pct: Math.round(c((l) => (l.id_geo || '').length >= 5) * 1000 / n) / 10, con_depto_pct: Math.round(c((l) => (l.id_geo || '').length >= 2) * 1000 / n) / 10,
+    con_sexo_pct: Math.round(c((l) => l.sexo) * 1000 / n) / 10, con_edad_pct: Math.round(c((l) => l.rango_edad) * 1000 / n) / 10 };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  if (!(await requireUser(req, res))) return;
+  const usuario = await requireUser(req, res);
+  if (!usuario) return;
+  req._user = usuario;
   const q = req.query || {};
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const action = q.action || body.action || '';
