@@ -19,6 +19,9 @@ from conexion import conectar_mysql, conectar_pg
 
 SCHEMAS = ["c98_get", "c98_geo"]
 SKIP = re.compile(r"(bkp|^bak_)", re.I)
+# Tablas que la web mantiene por su cuenta en Supabase: no se sobrescriben con la copia del local salvo que se pidan con --tables.
+# import_fuente_hojas = resultado de «Revisar repositorio» desde la web (Drive).
+SOLO_WEB = {"import_fuente_hojas"}
 # Tablas que en Supabase van sin PK para ahorrar espacio (plan Free): la web solo lee y nunca busca
 # por su `id`; la unicidad real la da otro índice. Ver ajustes_espacio.py.
 SIN_PK = {("c98_get", "import_log_leads_respuestas")}
@@ -94,6 +97,8 @@ def main():
         mc.execute("select table_name from information_schema.tables "
                    "where table_schema=%s and table_type='BASE TABLE' order by table_name", (schema,))
         tables = [r[0] for r in mc.fetchall() if not SKIP.search(r[0])]
+        if not only_tables:
+            tables = [t for t in tables if t not in SOLO_WEB]
         if only_tables:
             tables = [t for t in tables if t in only_tables]
 

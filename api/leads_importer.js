@@ -5,8 +5,8 @@
 import { createHash } from 'node:crypto';
 import { query, queryOne, getPool, paramBag } from './_lib/db.js';
 import { requireUser } from './_lib/auth.js';
-import { driveConfigurado, descargar as descargarDrive } from './_lib/drive.js';
-import { leerColumna as leerColumnaXlsx } from './_lib/xlsx.js';
+import { driveConfigurado, descargar as descargarDrive, listarArbol as listarArbolDrive } from './_lib/drive.js';
+import { leerColumna as leerColumnaXlsx, leerHojas as leerHojasXlsx, esEstructuraEncuesta } from './_lib/xlsx.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
 
 const T = 'c98_get';
@@ -374,6 +374,57 @@ export const ACCIONES = {
     };
   },
 
+
+
+  // Revisa el repositorio de Drive desde la web y actualiza import_fuente_hojas (port de fuenteEscanear).
+  // Cada llamada procesa los archivos nuevos o modificados que quepan en el presupuesto de tiempo y responde
+  // { listo:false, restantes } mientras falten; el navegador repite hasta { listo:true } (con la lista de pendientes).
+  async fuente_revisar() {
+    if (!driveConfigurado()) return { __status: 503, ok: false, error: 'Drive no está configurado en la web (falta GOOGLE_SERVICE_ACCOUNT_JSON en Vercel).' };
+    const FUENTE = 'gdrive', PRESUPUESTO_MS = 35_000, MAX_BYTES = 120 * 1024 * 1024;
+    const t0 = Date.now();
+    const arbol = await listarArbolDrive(['xlsx', 'xlsm', 'gsheet']);
+    const previos = new Map();
+    for (const r of await query(`SELECT ref, MAX(modificado) AS modificado, MAX(tamano) AS tamano, BOOL_OR(error IS NOT NULL) AS con_error
+                                 FROM ${T}.import_fuente_hojas WHERE fuente = $1 GROUP BY ref`, [FUENTE])) previos.set(r.ref, r);
+    const cambiados = arbol.filter((a) => {
+      const p = previos.get(a.ref);
+      return !(p && Number(p.modificado) === a.modificado && Number(p.tamano) === a.tamano && !p.con_error);
+    });
+    let hechos = 0, conError = 0;
+    for (const a of cambiados) {
+      if (Date.now() - t0 > PRESUPUESTO_MS) break;
+      let hojas = []; let error = null;
+      try {
+        if (a.tamano > MAX_BYTES) throw new Error(`Pesa más de ${MAX_BYTES / 1048576} MB; revísalo desde la versión local.`);
+        const { buffer } = await descargarDrive(a.ref);
+        hojas = (await leerHojasXlsx(buffer)).map((h) => ({ ...h, es: esEstructuraEncuesta(h.encabezado) ? 1 : 0 }));
+      } catch (e) { error = String(e.message || e).slice(0, 480); conError++; }
+      const cli = await getPool().connect();
+      try {
+        await cli.query('BEGIN');
+        await cli.query('SELECT pg_advisory_xact_lock(7001)');   // ids de la tabla se calculan con MAX(id)+1
+        await cli.query(`DELETE FROM ${T}.import_fuente_hojas WHERE ref = $1`, [a.ref]);
+        const filas = error ? [{ hoja: '', filas: 0, cols: 0, es: 0 }] : hojas;
+        for (const h of filas) {
+          await cli.query(`INSERT INTO ${T}.import_fuente_hojas (id, ref, ruta, archivo, hoja, filas, cols, es_encuesta, modificado, tamano, error, fuente, revisado_en)
+                           VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM ${T}.import_fuente_hojas), $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now() AT TIME ZONE 'America/Bogota')`,
+            [a.ref, a.ruta, a.archivo, h.hoja, h.filas, h.cols, h.es, a.modificado, a.tamano, error, FUENTE]);
+        }
+        await cli.query('COMMIT');
+      } catch (e) { await cli.query('ROLLBACK').catch(() => {}); throw e; } finally { cli.release(); }
+      hechos++;
+    }
+    const restantes = cambiados.length - hechos;
+    if (restantes > 0) return { ok: true, listo: false, restantes, procesados: hechos, con_error: conError, total_archivos: arbol.length };
+    // Terminó: se quitan los archivos que ya no están en Drive y se marca la hora de la revisión.
+    if (arbol.length) {
+      await query(`DELETE FROM ${T}.import_fuente_hojas WHERE fuente = $1 AND NOT (ref = ANY($2::text[]))`, [FUENTE, arbol.map((a) => a.ref)]);
+    }
+    await query(`UPDATE ${T}.import_fuente_hojas SET revisado_en = now() AT TIME ZONE 'America/Bogota' WHERE fuente = $1`, [FUENTE]);
+    const lista = await ACCIONES.fuente_pendientes();
+    return { ...lista, listo: true, scan: { total: arbol.length, procesados: hechos, con_error: conError, sin_cambios: arbol.length - cambiados.length } };
+  },
 
   // Cuenta los registros NUEVOS de una hoja del repositorio de Drive frente a Supabase (port de 'hoja_nuevos').
   // Descarga el archivo con la cuenta de servicio, lee la columna del id del lead y compara con import_log_leads.

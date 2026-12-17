@@ -181,7 +181,7 @@ code{font-family:'Courier New',monospace;background:rgba(0,0,0,.3);padding:1px 5
   .btn-ic{padding:6px;display:inline-flex;align-items:center;justify-content:center;line-height:0;}
 </style>
 <link rel="stylesheet" href="visor.css?v=36">
-<script src="visor.js?v=18"></script>
+<script src="visor.js?v=19"></script>
 <script>const ic = V.icon;</script>
 </head>
 <body>
@@ -2630,8 +2630,21 @@ async function revisarRepositorio(){
   btn.disabled=true; btn.textContent='Revisando…';
   c.innerHTML='<div class="spinner" style="margin:8px 0;"></div><p style="color:var(--muted);font-size:12px;">Leyendo el repositorio; la primera vez puede tardar varios minutos.</p>';
   try{
-    const d=await fetch(API+'?action=fuente_revisar',{method:'POST'}).then(r=>r.json());
-    if(d.ok===false) throw new Error(d.error||'Error');
+    let d, llamadas=0;
+    do{
+      // Local: una sola respuesta con todo. Web: por lotes (cada llamada procesa los archivos que caben en el tiempo
+      // máximo de Vercel) hasta que llega «listo»; lo ya revisado queda guardado aunque se corte.
+      const resp=await fetch(API+'?action=fuente_revisar',{method:'POST'});
+      const raw=await resp.text();
+      try{ d=JSON.parse(raw); }catch{ throw new Error(`El servidor respondió ${resp.status} (${raw.replace(/\s+/g,' ').slice(0,80)}). Un archivo muy grande puede haber superado el tiempo máximo; lo ya revisado quedó guardado, vuelve a pulsar «Revisar repositorio».`); }
+      if(d.ok===false) throw new Error(d.error||'Error');
+      llamadas++;
+      if(d.listo===false){
+        c.innerHTML=`<div class="spinner" style="margin:8px 0;"></div><p style="color:var(--muted);font-size:12px;">Revisando Drive… faltan ${d.restantes} archivo(s) nuevos o modificados (de ${d.total_archivos}).</p>`;
+        btn.textContent=`Revisando… (${d.restantes})`;
+      }
+    }while(d.listo===false && llamadas<60);
+    if(d.listo===false) throw new Error('La revisión sigue incompleta; vuelve a pulsar «Revisar repositorio» para continuar.');
     pendCargado=true; renderPendientes(d);
   }catch(e){
     c.innerHTML=`<p style="color:var(--red);font-size:13px;">No se pudo revisar: ${h(e.message)}</p>`;
@@ -2753,14 +2766,13 @@ loadTemasPendientesCount();
 </script>
 <script>
 if(window.ES_WEB){   // web: por ahora solo consulta (importar desde la nube llega por fases)
-  document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: por ahora solo consulta.</b>
-  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Aquí puedes ver qué hojas del repositorio están pendientes o cambiaron (según la última revisión de Drive hecha en local). Subir archivos, revisar Drive e importar siguen haciéndose en <code>http://localhost/get/</code>; al terminar, la nube se actualiza con «Actualizar la nube».</p></div>`);
+  document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: revisar y verificar; importar, por ahora en local.</b>
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Aquí puedes <b>revisar Drive</b> (botón «Revisar repositorio») para ver qué hojas están pendientes o cambiaron, y <b>verificar cuántos registros nuevos</b> trae cada una. Subir archivos e importar todavía se hacen en <code>http://localhost/get/</code>.</p></div>`);
   document.querySelectorAll('#step-1 .card').forEach(c=>{
     const t=(c.querySelector('.card-title')||{}).textContent||'';
     if(/Subir archivo/.test(t)) c.style.display='none';
   });
   const cn=document.getElementById('card-nube'); if(cn) cn.style.display='none';
-  const pb=document.getElementById('pend-btn'); if(pb) pb.style.display='none';
 }
 </script>
 </body>

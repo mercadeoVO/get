@@ -53,3 +53,38 @@ export async function descargar(fileId) {
   const r = await gget(url);
   return { nombre: meta.name, buffer: Buffer.from(await r.arrayBuffer()) };
 }
+
+/**
+ * Lista recursivamente los archivos bajo la carpeta raíz (equivale a driveListarArbol del PHP).
+ * Solo devuelve los de las extensiones pedidas ('gsheet' = Google Sheet). `modificado` en segundos (epoch).
+ */
+export async function listarArbol(extensiones = ['xlsx', 'xlsm', 'gsheet']) {
+  const raiz = process.env.DRIVE_ROOT_FOLDER;
+  if (!raiz) throw new Error('Falta DRIVE_ROOT_FOLDER en las variables de entorno de Vercel.');
+  const salida = []; const cola = [[raiz, '']];
+  while (cola.length) {
+    const [carpeta, ruta] = cola.shift();
+    let pagina = null;
+    do {
+      const p = new URLSearchParams({
+        q: `'${carpeta}' in parents and trashed = false`, pageSize: '1000',
+        fields: 'nextPageToken, files(id,name,mimeType,size,modifiedTime)',
+        supportsAllDrives: 'true', includeItemsFromAllDrives: 'true',
+      });
+      if (pagina) p.set('pageToken', pagina);
+      const r = await (await gget('https://www.googleapis.com/drive/v3/files?' + p)).json();
+      for (const f of r.files || []) {
+        if (f.mimeType === 'application/vnd.google-apps.folder') { cola.push([f.id, ruta ? `${ruta}/${f.name}` : f.name]); continue; }
+        let ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
+        if (f.mimeType === MIME_SHEET) ext = 'gsheet';
+        if (!extensiones.includes(ext)) continue;
+        salida.push({
+          ref: f.id, ruta: (ruta ? ruta + '/' : '') + f.name, archivo: ext === 'gsheet' ? f.name + '.xlsx' : f.name,
+          modificado: Math.floor(Date.parse(f.modifiedTime || 0) / 1000) || 0, tamano: Number(f.size || 0), esSheet: ext === 'gsheet',
+        });
+      }
+      pagina = r.nextPageToken || null;
+    } while (pagina);
+  }
+  return salida.sort((a, b) => (a.ruta < b.ruta ? -1 : a.ruta > b.ruta ? 1 : 0));
+}
