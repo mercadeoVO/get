@@ -3,7 +3,7 @@
 // segmento_preguntas, segmento_respuestas, respuestas_muestra, buscar_respuestas.
 // Las demás (importar, editar, borrar…) siguen solo en la versión local con PHP.
 import { createHash } from 'node:crypto';
-import { query, queryOne, getPool } from './_lib/db.js';
+import { query, queryOne, getPool, paramBag } from './_lib/db.js';
 import { requireUser } from './_lib/auth.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
 
@@ -46,13 +46,14 @@ async function versionDims() {
 }
 // Acciones cuyo resultado solo depende de los datos y de los parámetros: se guardan ya calculadas por
 // acción + parámetros, con la misma «version» que segment_dims (cambia al importar o reclasificar).
-const CACHEABLES = new Set(['stats', 'logs', 'analytics', 'segmentar', 'segmento_preguntas', 'segmento_respuestas', 'respuestas_muestra']);
+const CACHEABLES = new Set(['stats', 'logs', 'analytics', 'segmentar', 'segmento_preguntas', 'segmento_respuestas', 'respuestas_muestra',
+  'encuestas_electorales', 'electoral_resumen']);
 export async function ejecutarCacheado(accion, q, body, forzar = false) {
   const fn = ACCIONES[accion];
   // La clave no depende de cómo llegue el cuerpo (JSON o formulario): se normaliza a filtros + nivel + pregunta.
   const b = body || {};
   const params = JSON.stringify([accion, Object.fromEntries(Object.entries(q || {}).filter(([k]) => k !== 'action').sort()),
-    filtrosDe(b), b.nivel_mapa || '', b.pregunta_id || '']);
+    filtrosDe(b), b.nivel_mapa || '', b.pregunta_id || '', b.import_id || '', b.corte || '']);
   const clave = `${accion}:${createHash('sha1').update(params).digest('hex')}`;
   await query(CACHE_DDL);
   const version = await versionDims();
@@ -132,6 +133,49 @@ export async function calcularSegmentDims() {
       id: Number(r.id), dominio: r.dominio, tema: r.tema, subtema: r.subtema, codigo: r.codigo, n: Number(r.n),
     })),
   };
+}
+
+// ── Pantalla Electoral (port de normBasico / objetivoElectoral / analizarElectoral de leads_importer.php) ──
+const ELECTORAL_KW_NORM = ['candidat', 'votar', 'voto', 'votos', 'presiden', 'alcald', 'gobernado', 'concej', 'senado',
+  'congres', 'partido pol', 'elecci', 'sufrag', 'confiar', 'intencion', 'aprueba', 'campana pol',
+  'precandidat', 'va a ganar', 'uribe', 'uribis', 'petrist', 'abstencion'];
+const ELECTORAL_OBJETIVOS = {
+  intencion_voto: 'Intención de voto', simpatia_partido: 'Simpatía de partido', conocimiento_candidato: 'Conocimiento de candidato',
+  evaluacion_candidato: 'Evaluación de candidato', participacion_electoral: 'Participación electoral', imagen_candidato: 'Imagen de candidato',
+};
+const normBasico = (s) => String(s ?? '').toLowerCase()
+  .replace(/[áéíóúüñ]/g, (c) => ({ á: 'a', é: 'e', í: 'i', ó: 'o', ú: 'u', ü: 'u', ñ: 'n' }[c]))
+  .replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const esElectoralPorKeyword = (preg) => {
+  const n = normBasico(preg);
+  return ELECTORAL_KW_NORM.some((kw) => new RegExp('(?<![a-z0-9])' + kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(n));
+};
+function objetivoElectoral(n) {
+  if (/\b(ha votado|voto en|votaste|participo|abstencion|ira a votar)\b/.test(n)) return 'participacion_electoral';
+  if (/\b(conoce|conoces|conocen|conocimiento)\b/.test(n)) return 'conocimiento_candidato';
+  if (/\b(imagen|favorable|desfavorable|opinion|percepcion)\b/.test(n)) return 'imagen_candidato';
+  if (/\b(aprueba|desaprueba|evalua|califica|gestion|desempeno)\b/.test(n)) return 'evaluacion_candidato';
+  if (/\b(partido|simpatia|uribis\w*|petrist\w*)\b/.test(n)) return 'simpatia_partido';
+  if (/\b(votaria|votar por|intencion|por quien|voto|va a ganar)\b/.test(n)) return 'intencion_voto';
+  return null;
+}
+function analizarElectoral(catalogo, pregLower) {
+  const n = normBasico(pregLower);
+  if (n === '') return null;
+  let candTxt = null;
+  const m = n.match(/\b(?:conoce|conoces|conocen|conocio)\s+a\s+(.+)$/);
+  if (m) candTxt = m[1].trim();
+  let cand = null;
+  for (const c of catalogo) { if (c.norm !== '' && (' ' + n + ' ').includes(' ' + c.norm + ' ')) { cand = c; break; } }
+  if (!cand && candTxt) {
+    const w = candTxt.split(' ');
+    for (const c of catalogo) { const cw = c.norm.split(' '); if (w.every((x) => cw.includes(x))) { cand = c; break; } }
+  }
+  const porKeyword = esElectoralPorKeyword(pregLower);
+  if (!porKeyword && !cand && !candTxt) return null;
+  let obj = objetivoElectoral(n);
+  if (!obj && candTxt) obj = 'conocimiento_candidato';
+  return { objetivo: obj, objetivo_label: obj ? ELECTORAL_OBJETIVOS[obj] : null, candidato: cand, candidato_texto: candTxt };
 }
 
 export const ACCIONES = {
@@ -271,6 +315,103 @@ export const ACCIONES = {
   },
 
   async segment_dims() { return await guardarSegmentDims(); },
+
+  // Encuestas electorales importadas + opciones de los selectores de la pantalla Electoral.
+  async encuestas_electorales({ q }) {
+    const bag = paramBag();
+    let where = "WHERE tipo = 'electoral'";
+    for (const f of ['tipo_encuesta', 'lista_eleccion', 'nivel_eleccion']) {
+      const v = String(q[f] ?? '').trim();
+      if (v === '__sin__') where += ` AND ${f} IS NULL`;
+      else if (v !== '' && f === 'tipo_encuesta') where += ` AND ${bag.add(v)} = ANY(string_to_array(tipo_encuesta, ','))`;
+      else if (v !== '') where += ` AND ${f} = ${bag.add(v)}`;
+    }
+    const [encuestas, listas] = await Promise.all([
+      query(`SELECT id, archivo, hoja, importado_en, filas_ins, tipo_encuesta, lista_eleccion, nivel_eleccion
+             FROM ${T}.import_log ${where} ORDER BY id DESC`, bag.params),
+      query(`SELECT DISTINCT tipo_eleccion FROM ${T}.dim_participacion ORDER BY tipo_eleccion`),
+    ]);
+    return {
+      ok: true,
+      encuestas: encuestas.map((r) => ({ ...r, id: Number(r.id), filas_ins: Number(r.filas_ins) })),
+      opciones: {
+        tipos: [
+          { v: 'intencion_voto', l: 'Intención de voto' }, { v: 'imagen', l: 'Imagen / Reputación' },
+          { v: 'conocimiento', l: 'Conocimiento de candidatos' }, { v: 'evaluacion', l: 'Evaluación de gestión' },
+          { v: 'exit_poll', l: 'Exit poll' }, { v: 'omnibus', l: 'Omnibus / General' },
+        ],
+        listas: listas.map((r) => r.tipo_eleccion).map((l) => ({ v: l, l: l === 'CAMARA' ? 'Cámara' : l.charAt(0).toUpperCase() + l.slice(1).toLowerCase() })),
+        niveles: [
+          { v: 'nacional', l: 'Nacional' }, { v: 'departamental', l: 'Departamental' },
+          { v: 'municipal', l: 'Municipal' }, { v: 'local', l: 'Local' },
+        ],
+      },
+    };
+  },
+
+  // Resumen de UNA encuesta electoral: ficha, cobertura y, por pregunta electoral, la distribución de respuestas
+  // (opcionalmente cortada por sexo / rango_edad / estrato / periodo y filtrada por segmento y ubicación).
+  async electoral_resumen({ q, body }) {
+    const importId = parseInt(body.import_id ?? q.import_id, 10) || 0;
+    if (importId <= 0) return { __status: 400, ok: false, error: 'import_id requerido.' };
+    const filtros = { ...filtrosDe(body), import_ids: [importId] };
+    const corteReq = String(body.corte ?? q.corte ?? '');
+    const corte = ['sexo', 'rango_edad', 'estrato', 'periodo'].includes(corteReq) ? corteReq : null;
+
+    const ficha = await queryOne(`SELECT id, archivo, hoja, importado_en, filas_ins, tipo_encuesta, lista_eleccion, nivel_eleccion
+                                  FROM ${T}.import_log WHERE id = $1`, [importId]);
+    if (!ficha) return { __status: 404, ok: false, error: 'Encuesta no encontrada.' };
+
+    const { where, params } = buildSegmentWhere(filtros);
+    const fPer = { ...filtros }; delete fPer.periodo_desde; delete fPer.periodo_hasta;
+    const per = buildSegmentWhere(fPer);
+    const grp = corte === 'periodo' ? `COALESCE(to_char(l.fecha_ref, 'YYYY-MM-DD'), 'Sin dato')`
+      : corte ? `COALESCE(NULLIF(l."${corte}"::text, ''), 'Sin dato')` : `''::text`;
+
+    const [tot, periodos, datos, catalogo] = await Promise.all([
+      queryOne(`SELECT COUNT(*) AS total, COUNT(DISTINCT LEFT(l.id_geo,2)) AS dptos, COUNT(DISTINCT LEFT(l.id_geo,5)) AS munis
+                FROM ${T}.import_log_leads l ${where}`, params),
+      query(`SELECT l.fecha_ref AS fecha, COUNT(*) AS n FROM ${T}.import_log_leads l ${per.where}
+             GROUP BY l.fecha_ref ORDER BY l.fecha_ref`, per.params),
+      query(`SELECT pregunta_id, grupo, mode() WITHIN GROUP (ORDER BY respuesta) AS respuesta, COUNT(*) AS n
+             FROM (SELECT r.pregunta_id, ${grp} AS grupo, r.respuesta
+                   FROM ${T}.import_log_leads l JOIN ${T}.import_log_leads_respuestas r ON r.lead_id = l.id_lead ${where}) s
+             GROUP BY pregunta_id, grupo, ${ci('respuesta')}`, params),
+      query(`SELECT id_candidato, nombre_completo FROM ${T}.dim_candidato`),
+    ]);
+    const cat = catalogo.map((r) => ({ id: Number(r.id_candidato), nombre: r.nombre_completo, norm: normBasico(r.nombre_completo) }));
+
+    const porPregunta = {};
+    for (const r of datos) (porPregunta[Number(r.pregunta_id)] ||= []).push({ grupo: r.grupo, respuesta: String(r.respuesta ?? ''), n: Number(r.n) });
+
+    const preguntas = [];
+    const ids = Object.keys(porPregunta).map(Number);
+    if (ids.length) {
+      const rows = await query(`SELECT id, pregunta, es_electoral FROM ${T}.import_log_leads_preguntas WHERE id = ANY($1::int[]) ORDER BY id`, [ids]);
+      for (const p of rows) {
+        const low = String(p.pregunta).toLowerCase();
+        const n = normBasico(low);
+        const an = analizarElectoral(cat, low);
+        const obj = (an && an.objetivo) || objetivoElectoral(n);
+        let tipo = { intencion_voto: 'voto', simpatia_partido: 'voto', participacion_electoral: 'voto',
+          imagen_candidato: 'imagen', evaluacion_candidato: 'imagen', conocimiento_candidato: 'conocimiento' }[obj] || null;
+        if (!tipo && Number(p.es_electoral) === 1) tipo = 'voto';
+        if (!tipo) continue;
+        let persona = null;
+        if (tipo !== 'voto') {
+          const m = String(p.pregunta).match(/(?:imagen[^?]*?\bde|conoce a|conoces a|opini[oó]n sobre|sobre)\s+(.+?)\s*\??\s*$/iu);
+          if (m) persona = m[1].trim();
+        }
+        preguntas.push({ pregunta_id: Number(p.id), pregunta: p.pregunta, tipo, persona, datos: porPregunta[Number(p.id)] });
+      }
+    }
+    return {
+      ok: true, ficha: { ...ficha, id: Number(ficha.id), filas_ins: Number(ficha.filas_ins) }, total: Number(tot.total),
+      cobertura: { departamentos: Number(tot.dptos), municipios: Number(tot.munis) },
+      corte, periodos: periodos.map((r) => ({ fecha: r.fecha, n: Number(r.n) })), preguntas,
+    };
+  },
+
 
   async segmentar({ body }) {
     const filtros = filtrosDe(body);

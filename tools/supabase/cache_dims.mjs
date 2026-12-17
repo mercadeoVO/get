@@ -30,6 +30,15 @@ const pasos = [
   // Es lo que pide la pantalla al abrirse: filtros vacíos y mapa por región.
   ['segmentar (sin filtros)', () => ejecutarCacheado('segmentar', {}, { filtros: JSON.stringify({ nivel_mapa: 'region' }), nivel_mapa: 'region' }, true)],
 ];
+// Pantalla Electoral: lista de encuestas y el resumen de cada una al abrirla (sin cortes ni filtros).
+pasos.push(['electoral: lista', () => ejecutarCacheado('encuestas_electorales', { tipo_encuesta: '', lista_eleccion: '', nivel_eleccion: '' }, {}, true)]);
+{
+  const { query } = await import('../../api/_lib/db.js');
+  const ids = (await query("SELECT id FROM c98_get.import_log WHERE tipo = 'electoral' ORDER BY id DESC")).map((r) => Number(r.id));
+  for (const id of ids) {
+    pasos.push([`electoral: encuesta ${id}`, () => ejecutarCacheado('electoral_resumen', {}, { import_id: String(id), corte: '', filtros: '{}' }, true)]);
+  }
+}
 for (const [nombre, f] of pasos) {
   const t = Date.now();
   try { await f(); console.log(`${nombre.padEnd(26)} ok  ${((Date.now() - t) / 1000).toFixed(1)} s`); }

@@ -46,7 +46,7 @@
     const id=$e('enc-sel').value, seq=++ELEC.seq;
     if(!id){ renderListado(); return; }
     $e('elec-body').innerHTML='<div class="elec-vacio">Calculando…</div>';
-    const fd=new FormData(); fd.append('import_id',id); fd.append('corte',ELEC.corte);
+    const fd=new URLSearchParams(); fd.append('import_id',id); fd.append('corte',ELEC.corte);   // urlencoded: Vercel no interpreta multipart
     if(ELEC.imp!==id){ ELEC.imp=id; ELEC.desde=ELEC.hasta=''; }
     const f={}; const g=geoFiltro(); if(g) f.geo=g;
     if(ELEC.desde) f.periodo_desde=ELEC.desde; if(ELEC.hasta) f.periodo_hasta=ELEC.hasta; fd.append('filtros',JSON.stringify(f));
