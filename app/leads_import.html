@@ -2666,16 +2666,17 @@ function renderPendientes(d){
     ${r.cambiadas?` (<span style="color:var(--orange,#f97316)">${r.cambiadas} ya cargadas pero modificadas</span>)`:''}
     ${r.vacias?` · ${r.vacias} vacías`:''}${r.ilegibles?` · <span style="color:var(--red)">${r.ilegibles} ilegible(s)</span>`:''}</p>`;
   const filas=d.pendientes.map(p=>`<tr>
-      <td style="font-family:monospace;font-size:12px;" title="${h(p.ruta)}">${h(p.archivo)}${p.copias>1?` <span style="color:var(--muted);font-family:inherit;" title="El mismo archivo existe en ${p.copias} carpetas">×${p.copias}</span>`:''}</td>
-      <td style="font-size:12px;">${h(p.hoja)}</td>
+      <td style="font-family:monospace;font-size:12px;word-break:break-all;" title="${h(p.ruta)}">${h(p.archivo)}${p.copias>1?` <span style="color:var(--muted);font-family:inherit;" title="El mismo archivo existe en ${p.copias} carpetas">×${p.copias}</span>`:''}</td>
+      <td style="font-size:12px;word-break:break-word;">${h(p.hoja)}</td>
       <td style="font-weight:700">${p.filas.toLocaleString('es-CO')}${p.cambiada?`<div style="font-weight:400;font-size:11px;color:#f97316;" title="Archivo modificado el ${fecha(p.modificado)}, después de la última carga (${fecha(p.ult_carga)})">⟳ modificado · antes ${p.filas_ult==null?'?':p.filas_ult.toLocaleString('es-CO')} (+${p.filas_ult==null?'?':(p.filas-p.filas_ult).toLocaleString('es-CO')})</div>`:''}</td>
       <td style="font-size:12px;color:var(--muted)">${fecha(p.modificado)}</td>
-      <td style="font-size:11px;color:var(--muted);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${h(p.ruta)}">${h(p.ruta.replace(/[^/]*$/,''))}</td>
+      <td style="font-size:11px;color:var(--muted);word-break:break-word;" title="${h(p.ruta)}">${h(p.ruta.replace(/[^/]*$/,''))}</td>
       ${d.importable?`<td><a class="btn btn-primary btn-sm" href="leads_import.html?drive=${encodeURIComponent(p.ref)}&hoja=${encodeURIComponent(p.hoja)}">Importar →</a></td>`
-        :`<td style="white-space:normal;min-width:150px;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" onclick="verificarNuevosPend(this)">Verificar nuevos</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
+        :`<td style="white-space:normal;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" onclick="verificarNuevosPend(this)">Verificar nuevos</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
     </tr>`).join('');
   const tabla=d.pendientes.length
-    ?`<div style="overflow:auto;max-height:420px;"><table class="log-table" style="white-space:nowrap;">
+    ?`<div style="overflow-x:hidden;overflow-y:auto;max-height:480px;"><table class="log-table pend-tabla" style="width:100%;table-layout:fixed;white-space:normal;">
+        <colgroup><col style="width:26%"><col style="width:17%"><col style="width:17%"><col style="width:10%"><col style="width:12%"><col style="width:18%"></colgroup>
         <thead><tr><th>Archivo</th><th>Hoja</th><th>Filas</th><th>Modificado</th><th>Carpeta</th><th></th></tr></thead>
         <tbody>${filas}</tbody></table></div>`
     :'<p style="color:var(--green);font-size:13px;">Todas las hojas de encuesta del repositorio están importadas y sin cambios desde su última carga.</p>';
