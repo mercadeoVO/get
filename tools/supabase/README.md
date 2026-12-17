@@ -51,3 +51,16 @@ Para caber en el plan Free (500 MB), Supabase lleva menos índices que MariaDB (
 `migraciones/*.sql` — cambios de esquema posteriores a la copia, **idempotentes** (se aplican con el SQL Editor de Supabase o `psql "$SUPABASE_DB_URL" -f archivo.sql`). Son propias de la web: no existen en MariaDB.
 
 - `001_usuarios_accesos.sql` — `c98_get.usuarios` (rol, activo) y `c98_get.accesos_log`. Ver `docs/usuarios-accesos.md`. `copy_datos.py --reset` solo recrea las tablas copiadas de MariaDB; no toca estas.
+
+## Caché de resultados de la web (después de cada copia)
+
+Las consultas pesadas de la web (segmentación, analítica, historial) tardan decenas de segundos en Supabase
+porque la tabla de leads no cabe en memoria. La función `/api/leads_importer` guarda sus resultados en
+`c98_get.cache_dims` y los reutiliza mientras no cambien las importaciones ni la clasificación. Tras copiar
+datos nuevos, precalcúlalos para que la primera visita no espere:
+
+```
+node tools/supabase/cache_dims.mjs
+```
+
+Tarda unos 4 minutos. Si se omite, la primera persona que abra cada pantalla paga ese tiempo (y puede ver un error por tiempo agotado).

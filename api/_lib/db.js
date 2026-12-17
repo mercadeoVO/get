@@ -21,16 +21,35 @@ export function getPool() {
       connectionString: url,
       max: 4,
       idleTimeoutMillis: 10_000,
-      connectionTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 30_000,
       ssl: /@(localhost|127\.0\.0\.1)[:/]/.test(url) ? false : { rejectUnauthorized: false },
     });
   }
   return pool;
 }
 
+// Supabase lee del disco las tablas grandes, así que varias consultas pesadas a la vez se estorban y las que
+// esperan una conexión agotan el tiempo («timeout exceeded when trying to connect»). Se dejan pasar de a 2 y el
+// resto hace cola aquí, sin ocupar conexiones del pool.
+const MAX_SIMULTANEAS = 2;
+let enCurso = 0;
+const cola = [];
+function turno() {
+  return new Promise((ok) => {
+    if (enCurso < MAX_SIMULTANEAS) { enCurso++; ok(); } else cola.push(ok);
+  });
+}
+function liberar() {
+  const sig = cola.shift();
+  if (sig) sig(); else enCurso--;
+}
+
 export async function query(sql, params = []) {
-  const r = await getPool().query(sql, params);
-  return r.rows;
+  await turno();
+  try {
+    const r = await getPool().query(sql, params);
+    return r.rows;
+  } finally { liberar(); }
 }
 
 export async function queryOne(sql, params = []) {

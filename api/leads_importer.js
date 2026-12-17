@@ -2,6 +2,7 @@
 // Acciones portadas: check, stats, analytics, logs, segment_dims, segmentar, segmento_export,
 // segmento_preguntas, segmento_respuestas, respuestas_muestra, buscar_respuestas.
 // Las demás (importar, editar, borrar…) siguen solo en la versión local con PHP.
+import { createHash } from 'node:crypto';
 import { query, queryOne, getPool } from './_lib/db.js';
 import { requireUser } from './_lib/auth.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
@@ -43,6 +44,31 @@ async function versionDims() {
       (SELECT COUNT(*) FROM ${T}.dim_tema) AS e`);
   return `${r.a}:${r.b}:${r.c}:${r.d}:${r.e}`;
 }
+// Acciones cuyo resultado solo depende de los datos y de los parámetros: se guardan ya calculadas por
+// acción + parámetros, con la misma «version» que segment_dims (cambia al importar o reclasificar).
+const CACHEABLES = new Set(['stats', 'logs', 'analytics', 'segmentar', 'segmento_preguntas', 'segmento_respuestas', 'respuestas_muestra']);
+export async function ejecutarCacheado(accion, q, body, forzar = false) {
+  const fn = ACCIONES[accion];
+  // La clave no depende de cómo llegue el cuerpo (JSON o formulario): se normaliza a filtros + nivel + pregunta.
+  const b = body || {};
+  const params = JSON.stringify([accion, Object.fromEntries(Object.entries(q || {}).filter(([k]) => k !== 'action').sort()),
+    filtrosDe(b), b.nivel_mapa || '', b.pregunta_id || '']);
+  const clave = `${accion}:${createHash('sha1').update(params).digest('hex')}`;
+  await query(CACHE_DDL);
+  const version = await versionDims();
+  if (!forzar) {
+    const c = await queryOne(`SELECT payload FROM ${T}.cache_dims WHERE clave = $1 AND version = $2`, [clave, version]);
+    if (c) return c.payload;
+  }
+  const out = await fn({ q: q || {}, body: body || {} });
+  if (out && !out.__status && out.ok !== false) {   // no se guardan errores
+    await query(`INSERT INTO ${T}.cache_dims (clave, version, payload) VALUES ($1, $2, $3::jsonb)
+        ON CONFLICT (clave) DO UPDATE SET version = EXCLUDED.version, payload = EXCLUDED.payload, calculado_en = now()`,
+      [clave, version, JSON.stringify(out)]);
+  }
+  return out;
+}
+
 export async function guardarSegmentDims(forzar = false) {
   await query(CACHE_DDL);
   const version = await versionDims();
@@ -108,7 +134,7 @@ export async function calcularSegmentDims() {
   };
 }
 
-const ACCIONES = {
+export const ACCIONES = {
   async check() {
     const r = await queryOne(`SELECT COUNT(*) AS n FROM ${G}.dim_municipio`);
     return { ok: true, backend: 'vercel+supabase', modo: 'solo-lectura', c98_geo: `ready:${r.n} municipios` };
@@ -422,7 +448,7 @@ export default async function handler(req, res) {
         : `Acción no reconocida o aún no portada a la web: ${action}`;
       return res.status(solo.includes(action) ? 403 : 400).json({ ok: false, error: msg });
     }
-    const out = await fn({ q, body, req });
+    const out = CACHEABLES.has(action) ? await ejecutarCacheado(action, q, body) : await fn({ q, body, req });
     const status = out && out.__status;
     if (status) { delete out.__status; return res.status(status).json(out); }
     return res.json(out);

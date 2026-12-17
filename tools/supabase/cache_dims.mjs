@@ -1,6 +1,7 @@
-// Precalcula los catálogos del constructor de consultas (segment_dims) y los guarda en c98_get.cache_dims.
-// Ejecutar después de cada copia de datos a Supabase (copy_datos.py): así la web no tiene que recorrer la
-// tabla de leads al abrir «Segmentación». Uso (desde la raíz del repo):
+// Precalcula en Supabase los resultados que la web pide al abrir cada pantalla (catálogos de segmentación,
+// analítica, historial, segmentación sin filtros) y los guarda en c98_get.cache_dims. Sin esto, la primera
+// visita tras cada carga de datos recorre la tabla de leads y puede tardar decenas de segundos.
+// Ejecutar después de cada copia de datos a Supabase (copy_datos.py). Desde la raíz del repo:
 //   node tools/supabase/cache_dims.mjs
 // Lee SUPABASE_DB_URL de la variable de entorno o de .env.supabase.
 import { readFileSync, existsSync } from 'node:fs';
@@ -18,9 +19,20 @@ if (!process.env.DATABASE_URL) {
   if (!url) { console.error('Falta SUPABASE_DB_URL (variable o .env.supabase)'); process.exit(1); }
   process.env.DATABASE_URL = url;
 }
-const { guardarSegmentDims } = await import('../../api/leads_importer.js');
+const { guardarSegmentDims, ejecutarCacheado } = await import('../../api/leads_importer.js');
 const { getPool } = await import('../../api/_lib/db.js');
-const t = Date.now();
-const p = await guardarSegmentDims(true);
-console.log(`segment_dims guardado: ${p.total_leads} leads, ${p.preguntas.length} preguntas, ${((Date.now() - t) / 1000).toFixed(1)} s`);
+
+const pasos = [
+  ['segment_dims', () => guardarSegmentDims(true)],
+  ['stats', () => ejecutarCacheado('stats', {}, {}, true)],
+  ['logs', () => ejecutarCacheado('logs', {}, {}, true)],
+  ['analytics (todas)', () => ejecutarCacheado('analytics', {}, {}, true)],
+  // Es lo que pide la pantalla al abrirse: filtros vacíos y mapa por región.
+  ['segmentar (sin filtros)', () => ejecutarCacheado('segmentar', {}, { filtros: JSON.stringify({ nivel_mapa: 'region' }), nivel_mapa: 'region' }, true)],
+];
+for (const [nombre, f] of pasos) {
+  const t = Date.now();
+  try { await f(); console.log(`${nombre.padEnd(26)} ok  ${((Date.now() - t) / 1000).toFixed(1)} s`); }
+  catch (e) { console.log(`${nombre.padEnd(26)} ERROR ${e.message}`); }
+}
 await getPool().end();
