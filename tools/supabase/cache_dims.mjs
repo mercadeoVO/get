@@ -39,6 +39,7 @@ pasos.push(['electoral: lista', () => ejecutarCacheado('encuestas_electorales', 
     pasos.push([`electoral: encuesta ${id}`, () => ejecutarCacheado('electoral_resumen', {}, { import_id: String(id), corte: '', filtros: '{}' }, true)]);
   }
 }
+pasos.push(['temas_pendientes', () => ejecutarCacheado('temas_pendientes', {}, {}, true)]);
 for (const [nombre, f] of pasos) {
   const t = Date.now();
   try { await f(); console.log(`${nombre.padEnd(26)} ok  ${((Date.now() - t) / 1000).toFixed(1)} s`); }

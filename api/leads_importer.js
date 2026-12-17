@@ -47,7 +47,7 @@ async function versionDims() {
 // Acciones cuyo resultado solo depende de los datos y de los parámetros: se guardan ya calculadas por
 // acción + parámetros, con la misma «version» que segment_dims (cambia al importar o reclasificar).
 const CACHEABLES = new Set(['stats', 'logs', 'analytics', 'segmentar', 'segmento_preguntas', 'segmento_respuestas', 'respuestas_muestra',
-  'encuestas_electorales', 'electoral_resumen']);
+  'encuestas_electorales', 'electoral_resumen', 'temas_pendientes']);
 export async function ejecutarCacheado(accion, q, body, forzar = false) {
   const fn = ACCIONES[accion];
   // La clave no depende de cómo llegue el cuerpo (JSON o formulario): se normaliza a filtros + nivel + pregunta.
@@ -316,6 +316,46 @@ export const ACCIONES = {
 
   async segment_dims() { return await guardarSegmentDims(); },
 
+
+  // Cola de revisión de la taxonomía tema/subtema (port de 'temas_pendientes' de leads_importer.php).
+  async temas_pendientes() {
+    const [catalogo, sugeridas, sinTema] = await Promise.all([
+      query(`SELECT id, dominio, tema, subtema, codigo, keywords FROM ${T}.dim_tema ORDER BY codigo`),
+      query(`SELECT p.id AS pregunta_id, p.pregunta, pt.tema_id, dt.codigo, dt.tema, dt.subtema
+             FROM ${T}.pregunta_tema pt JOIN ${T}.import_log_leads_preguntas p ON p.id = pt.pregunta_id
+             JOIN ${T}.dim_tema dt ON dt.id = pt.tema_id WHERE pt.pendiente_revision = 1 ORDER BY p.id`),
+      query(`SELECT p.id, p.pregunta FROM ${T}.import_log_leads_preguntas p
+             WHERE p.es_electoral = 0 AND NOT EXISTS (SELECT 1 FROM ${T}.pregunta_tema pt WHERE pt.pregunta_id = p.id) ORDER BY p.id`),
+    ]);
+    const STOP = new Set(['que','de','la','el','los','las','un','una','unos','unas','y','o','a','en','su','sus','se','le','les','es','son',
+      'del','al','con','por','para','usted','ha','como','qué','cuál','cuáles','cómo','tan','más','muy','este','esta','estos','estas',
+      'lo','si','no','ya','me','te','nos','sobre','entre','sin']);
+    const tokenizar = (t) => [...new Set(String(t).toLowerCase().match(/[a-záéíóúñ]{3,}/g) || [])].filter((x) => !STOP.has(x));
+    const cat = catalogo.map((t) => {
+      let kw = []; try { kw = JSON.parse(t.keywords || '[]') || []; } catch { /* sin keywords */ }
+      return { id: Number(t.id), codigo: t.codigo, tema: t.tema, subtema: t.subtema, tokens: tokenizar(`${t.tema} ${t.subtema} ${kw.join(' ')}`) };
+    });
+    const debiles = (preg) => {
+      const tp = tokenizar(preg.toLowerCase());
+      if (!tp.length) return [];
+      const out = [];
+      for (const t of cat) {
+        if (!t.tokens.length) continue;
+        const comunes = tp.filter((x) => t.tokens.includes(x));
+        if (!comunes.length) continue;
+        const score = comunes.length / new Set([...tp, ...t.tokens]).size;
+        out.push({ tema_id: t.id, codigo: t.codigo, tema: t.tema, subtema: t.subtema, score: Math.round(score * 1000) / 1000 });
+      }
+      return out.sort((a, b) => b.score - a.score).slice(0, 3);
+    };
+    return {
+      ok: true,
+      catalogo: catalogo.map(({ keywords, ...r }) => ({ ...r, id: Number(r.id) })),
+      sugeridas: sugeridas.map((r) => ({ ...r, pregunta_id: Number(r.pregunta_id), tema_id: Number(r.tema_id) })),
+      sin_tema: sinTema.map((r) => ({ id: Number(r.id), pregunta: r.pregunta, sugerencias_debiles: debiles(r.pregunta) })),
+    };
+  },
+
   // Encuestas electorales importadas + opciones de los selectores de la pantalla Electoral.
   async encuestas_electorales({ q }) {
     const bag = paramBag();
@@ -583,7 +623,8 @@ export default async function handler(req, res) {
     const fn = ACCIONES[action];
     if (!fn) {
       const solo = ['import', 'preview', 'get_sheets', 'reset_db', 'delete_import', 'set_etapa', 'set_url_carpeta',
-        'set_url_archivo', 'enrich_existing', 'add_candidato', 'add_partido', 'registrar_preguntas', 'crear_tema', 'temas_guardar'];
+        'set_url_archivo', 'enrich_existing', 'add_candidato', 'add_partido', 'registrar_preguntas', 'crear_tema', 'temas_guardar',
+        'pregunta_editar', 'pregunta_eliminar', 'pregunta_electoral_set', 'encuesta_meta_set', 'hoja_nuevos'];
       const msg = solo.includes(action)
         ? `La acción «${action}» modifica datos y solo está disponible en la versión local (la web es de solo lectura).`
         : `Acción no reconocida o aún no portada a la web: ${action}`;
