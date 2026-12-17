@@ -2225,7 +2225,9 @@ try {
             $db   = getDB();
             $stmt = $db->prepare(
                 "SELECT hoja, MAX(importado_en) AS ultima_carga, SUM(filas_ins) AS leads_ins,
-                        MAX(url_archivo) AS url_archivo, MAX(url_carpeta) AS url_carpeta
+                        MAX(url_archivo) AS url_archivo, MAX(url_carpeta) AS url_carpeta,
+                        (SELECT x.filas_proc FROM import_log x WHERE x.archivo = import_log.archivo AND x.hoja <=> import_log.hoja
+                          ORDER BY x.id DESC LIMIT 1) AS filas_proc
                  FROM import_log WHERE archivo = ?
                  GROUP BY hoja"
             );
@@ -2239,6 +2241,42 @@ try {
             'sheets'         => $result['sheets'],
             'imported_sheets'=> $importedRows,   // [{hoja, ultima_carga, leads_ins, url_archivo, url_carpeta}]
         ]);
+    }
+
+    // ── HOJA_NUEVOS ───────────────────────────────────────────
+    // ¿Cuántos registros de la hoja aún no están en la BD? Compara los id de la hoja (columna de lead id,
+    // o la 0) con import_log_leads. Es la verificación real; get_sheets solo da una pista por conteo de filas.
+    if ($action === 'hoja_nuevos') {
+        @set_time_limit(0);
+        @ini_set('memory_limit', '1024M');
+        $tempId = basename($_POST['temp_id'] ?? '');
+        $sheet  = $_POST['sheet'] ?? '';
+        if (!$tempId || $sheet === '') errOut('Falta temp_id o sheet.');
+        $tmpPath = TMP_DIR . $tempId;
+        if (!file_exists($tmpPath)) errOut('Archivo temporal no encontrado.', 404);
+        $rows = xlsxReadRows($tmpPath, $sheet)['rows'] ?? [];
+        if (count($rows) < 2) jsonOut(['ok' => true, 'filas' => 0, 'con_id' => 0, 'existentes' => 0, 'nuevos' => 0, 'sin_id' => 0]);
+        $col = 0;
+        foreach ($rows[0] as $i => $h) {
+            if ($h !== null && trim((string)$h) !== '' && detectColType((string)$h) === 'lead_id') { $col = $i; break; }
+        }
+        $ids = []; $sinId = 0; $filas = count($rows) - 1;
+        for ($r = 1; $r <= $filas; $r++) {
+            $id = normalizeLeadId($rows[$r][$col] ?? null);
+            if ($id === null) { $sinId++; continue; }
+            $ids[$id] = true;
+        }
+        unset($rows);
+        $db = getDB();
+        $lista = array_keys($ids);
+        $existentes = 0;
+        foreach (array_chunk($lista, 5000) as $lote) {
+            $st = $db->prepare("SELECT COUNT(*) FROM import_log_leads WHERE id IN (" . implode(',', array_fill(0, count($lote), '?')) . ")");
+            $st->execute($lote);
+            $existentes += (int)$st->fetchColumn();
+        }
+        jsonOut(['ok' => true, 'filas' => $filas, 'con_id' => count($lista), 'existentes' => $existentes,
+                 'nuevos' => count($lista) - $existentes, 'sin_id' => $sinId]);
     }
 
     // ── PREVIEW ───────────────────────────────────────────────
