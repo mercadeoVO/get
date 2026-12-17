@@ -48,7 +48,8 @@
     function enlace(p, activo){
       return '<a class="v-link" href="'+p[2]+'"'+(activo?' aria-current="page"':'')+(p[3]?' target="_blank" rel="noopener noreferrer"':'')+'>'+p[1]+'</a>';
     }
-    var links = PAGES.map(function(p){
+    // Los elementos con submenú («Importar») van a la derecha, junto a «Actualizar»; el resto, en la barra principal.
+    function item(p){
       var hijos = p[4];
       if (!hijos) return enlace(p, p[0]===page);
       var enGrupo = p[0]===page || hijos.some(function(h){ return h[0]===page; });
@@ -56,12 +57,14 @@
         '<div class="v-sub" role="menu">' + hijos.map(function(h){
           return '<a role="menuitem" class="v-sublink" href="'+h[2]+'"'+(h[0]===page?' aria-current="page"':'')+'>'+h[1]+'</a>';
         }).join('') + '</div></div>';
-    }).join('');
+    }
+    var links = PAGES.filter(function(p){ return !p[4]; }).map(item).join('');
+    var grupos = PAGES.filter(function(p){ return p[4]; }).map(item).join('');
     host.className = 'v-nav';
     host.innerHTML =
       '<a class="v-brand" href="leads_segmentacion.html"><span class="v-dots"><i></i><i></i><i></i></span>GET</a>' +
       '<nav class="v-links" aria-label="Secciones">'+links+'</nav>' +
-      '<div class="v-tools">' +
+      '<div class="v-tools">' + grupos +
         (refresh ? '<button type="button" class="v-refresh" id="v-refresh">'+SYNC+'Actualizar</button>' : '') +
         '<div class="v-theme" role="group" aria-label="Tema">' +
           '<button type="button" data-t="light" aria-label="Tema claro">'+SUN+'</button>' +
