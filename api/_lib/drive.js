@@ -9,15 +9,37 @@ let token = null; // { valor, vence }
 const b64 = (o) => Buffer.from(typeof o === 'string' ? o : JSON.stringify(o)).toString('base64url');
 
 export function driveConfigurado() {
-  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
+  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_B64);
+}
+
+/**
+ * Credenciales de la cuenta de servicio. Acepta, en este orden:
+ *  - GOOGLE_SERVICE_ACCOUNT_B64: el JSON codificado en base64 (una sola línea, no se corrompe al pegar);
+ *  - GOOGLE_SERVICE_ACCOUNT_JSON: el JSON tal cual, tolerando espacios, BOM y comillas de más.
+ * Si ninguna sirve, el error dice qué se recibió (longitud y forma, nunca el contenido).
+ */
+function credenciales() {
+  const intentos = [];
+  const b64 = (process.env.GOOGLE_SERVICE_ACCOUNT_B64 || '').trim();
+  if (b64) { try { intentos.push(Buffer.from(b64, 'base64').toString('utf8')); } catch { /* se intenta el otro */ } }
+  let raw = (process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').replace(/^\uFEFF/, '').trim();
+  if (raw) {
+    intentos.push(raw);
+    // Pegado como cadena entre comillas (JSON dentro de JSON): se desescapa y se vuelve a intentar.
+    if (raw.startsWith('"') && raw.endsWith('"')) { try { const t = JSON.parse(raw); if (typeof t === 'string') intentos.push(t); } catch { /* sigue */ } }
+    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) intentos.push(raw.slice(1, -1));
+  }
+  for (const t of intentos) {
+    try { const sa = JSON.parse(t); if (sa && sa.client_email && sa.private_key) return sa; } catch { /* siguiente */ }
+  }
+  const v = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+  const forma = v ? `la variable tiene ${v.length} caracteres, empieza con «${v.slice(0, 1)}» y termina con «${v.slice(-1)}» (un JSON válido empieza con «{», termina con «}» y mide unos 2.300)` : 'no hay variable';
+  throw new Error(`No se pudo leer la cuenta de servicio de Drive: ${forma}. Usa GOOGLE_SERVICE_ACCOUNT_B64 (el JSON en base64) o vuelve a pegar el JSON completo.`);
 }
 
 async function accessToken() {
   if (token && token.vence > Date.now() + 60_000) return token.valor;
-  let sa;
-  try { sa = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || ''); }
-  catch { throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON no es un JSON válido (revisa la variable en Vercel).'); }
-  if (!sa.client_email || !sa.private_key) throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON no trae client_email / private_key.');
+  const sa = credenciales();
   const ahora = Math.floor(Date.now() / 1000);
   const cuerpo = b64({ alg: 'RS256', typ: 'JWT' }) + '.' + b64({
     iss: sa.client_email, scope: 'https://www.googleapis.com/auth/drive.readonly',
