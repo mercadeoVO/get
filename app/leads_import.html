@@ -620,6 +620,14 @@ function goStep(n){
   });
 }
 
+// Web: el flujo va en la misma pantalla, así que «pasar al siguiente paso» es marcarlo en el indicador y llevar la vista allí.
+function avanzarWeb(paso,destino){
+  [1,2,3,4,5].forEach(i=>{ const e=document.getElementById('stp'+i); if(e) e.className='step'+(i<paso?' done':i===paso?' active':''); });
+  if(!destino) return;
+  destino.style.scrollMarginTop='76px';   // barra superior fija
+  destino.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
 // ─── Check deps ────────────────────────────────────────────────────────────
 async function checkDeps(){
   if(window.ES_WEB) return;   // las extensiones de PHP solo importan donde se importa (local)
@@ -679,6 +687,7 @@ function setFile(f){
   document.getElementById('file-name').textContent=f.name;
   document.getElementById('file-size').textContent=(f.size/1024).toFixed(0)+' KB';
   document.getElementById('file-info').style.display='block';
+  if(window.ES_WEB){ document.getElementById('web-hojas')?.remove(); document.getElementById('upload-progress').style.width='0%'; avanzarWeb(1); }
 }
 
 document.getElementById('btn-upload').addEventListener('click',async()=>{
@@ -732,6 +741,7 @@ async function webAnalizarArchivo(){
         return `<tr><td style="word-break:break-word;">${h(x.hoja)}${es?'':' <span style="color:var(--muted);font-size:11px;">(sin estructura de Meta Ads)</span>'}</td><td>${n(x.filas)}</td>
         <td>${es&&x.filas>0?`<button class="btn btn-primary btn-sm" data-hoja="${h(x.hoja)}" data-archivo="${h(f.name)}" data-filas="${x.filas}" onclick="importarWeb(this,{buffer:window._bufWeb})">Importar…</button>`:''}</td></tr>`; }).join('')}</tbody></table></div>`;
     window._bufWeb=buffer;
+    avanzarWeb(2,card);
   }catch(e){ err.innerHTML=`<div class="alert alert-err">${ic('x')} ${h(e.message)}</div>`; pr.style.width='0%'; }
   finally{ btn.disabled=false; btn.textContent='Analizar archivo →'; }
 }
@@ -2691,6 +2701,7 @@ function importarWeb(btn,fuente,auto=false){
       <button class="btn btn-primary btn-sm ip-go">Importar</button><span class="ip-prog" style="font-size:12px;color:var(--muted);"></span>
     </div></td>`;
   tr.after(p);
+  avanzarWeb(5,tr);
   const E=s=>p.querySelector(s), est=E('.ip-estado'), n=x=>Number(x||0).toLocaleString('es-CO');
   const datos={ref:btn.dataset.ref,hoja:btn.dataset.hoja,archivo:btn.dataset.archivo};
   const muestra=async(config)=>{
@@ -2732,6 +2743,7 @@ function importarWeb(btn,fuente,auto=false){
         :`<div style="margin-top:6px;color:#f97316;">Hoja sin carga previa: se usa la configuración estándar. Revisa el porcentaje con municipio y elige un municipio por defecto si hace falta.</div>`);
       E('.ip-cfg').style.display='flex'; E('.ip-acc').style.display='flex';
       E('.ip-go').textContent=`Importar ${n(btn.dataset.filas)} filas`;
+      avanzarWeb(5,tr);   // la vista previa ya tiene su alto final: deja a la vista el botón de importar
       if(!auto) return;
       const motivo=!d.tiene_carga_previa?'no se reconoce como una encuesta ya cargada'
         :d.con_mapeo?'tiene mapeo de candidatos: cárgala desde la versión local'
