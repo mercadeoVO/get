@@ -729,7 +729,8 @@ async function webAnalizarArchivo(){
   try{
     const f=state.file;
     if(!/\.(xlsx|xlsm)$/i.test(f.name)) throw new Error('En la web solo se pueden subir archivos .xlsx o .xlsm. Para .xls, .csv u .ods usa la versión local (http://localhost/get/).');
-    if(!window.XLSXWEB) throw new Error('El lector de Excel aún no cargó; espera un segundo y vuelve a intentarlo.');
+    if(!window.XLSXWEB) window.XLSXWEB=await import('./xlsx_lib.js')   // si aún no llegó, se espera
+      .catch(e=>{ throw new Error(`No se pudo cargar el lector de Excel (${e.message}). Recarga la página con Ctrl+F5.`); });
     const buffer=await f.arrayBuffer(); pr.style.width='60%';
     const hojas=await XLSXWEB.leerHojas(buffer); pr.style.width='100%';
     let card=document.getElementById('web-hojas'); if(!card){ card=document.createElement('div'); card.className='card'; card.id='web-hojas'; document.getElementById('s1-err').closest('.card').after(card); }
