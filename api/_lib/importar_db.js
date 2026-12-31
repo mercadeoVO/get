@@ -35,13 +35,16 @@ export async function cargarReferencias() {
   return { candidatos: cand.map((c) => normBasico(c.nombre_completo || '')), temasKw, dicFilas };
 }
 
-export async function crearImportacion({ archivo, hoja, notas, urlCarpeta, urlArchivo }) {
+export async function crearImportacion({ archivo, hoja, notas, urlCarpeta, urlArchivo, heredaDe = null }) {
   const cli = await getPool().connect();
   try {
     await cli.query('BEGIN'); await cli.query('SELECT pg_advisory_xact_lock($1)', [LOCK]);
     const r = await cli.query(`INSERT INTO ${T}.import_log (id, archivo, hoja, importado_en, filas_proc, filas_ins, filas_dup, filas_err, notas, etapa, url_carpeta, url_archivo, tipo)
       VALUES ((SELECT COALESCE(MAX(id),0)+1 FROM ${T}.import_log), $1,$2, now() AT TIME ZONE 'America/Bogota', 0,0,0,0, $3, 'importado', $4, $5, 'leads') RETURNING id`,
       [archivo, hoja, notas || null, urlCarpeta || null, urlArchivo || null]);
+    // Carga incremental de una encuesta ya cargada: conserva su clasificación (electoral, lista, nivel).
+    if (heredaDe) await cli.query(`UPDATE ${T}.import_log n SET tipo = p.tipo, tipo_encuesta = p.tipo_encuesta, lista_eleccion = p.lista_eleccion, nivel_eleccion = p.nivel_eleccion
+      FROM ${T}.import_log p WHERE n.id = $1 AND p.id = $2`, [r.rows[0].id, heredaDe]);
     await cli.query('COMMIT'); return r.rows[0].id;
   } catch (e) { await cli.query('ROLLBACK').catch(() => {}); throw e; } finally { cli.release(); }
 }

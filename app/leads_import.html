@@ -284,9 +284,12 @@ code{font-family:'Courier New',monospace;background:rgba(0,0,0,.3);padding:1px 5
       </button>
       <span id="pend-actions" style="margin-left:auto;display:none;align-items:center;gap:10px;">
         <span id="pend-rev" style="color:var(--muted);font-size:12px;"></span>
+        <label id="pend-auto-lbl" style="display:none;font-size:12px;gap:5px;align-items:center;cursor:pointer;" title="Cuando una encuesta ya cargada tiene registros nuevos, se importan sin pedir confirmación">
+          <input type="checkbox" id="pend-auto" onchange="localStorage.setItem('pendAuto',this.checked?'1':'0')"> Cargar solos los nuevos</label>
         <button class="btn btn-outline btn-sm" id="pend-btn" onclick="revisarRepositorio()">↻ Revisar repositorio</button>
       </span>
     </div>
+    <div id="pend-auto-res" style="font-size:12px;margin-top:8px;"></div>
     <div id="pend-container" hidden style="margin-top:12px;"><div class="spinner" style="margin:8px 0;"></div></div>
   </div>
 </div>
@@ -2610,7 +2613,29 @@ async function recargarPendientes(){
   }catch{ /* silencioso: el usuario puede pulsar «Revisar repositorio» */ }
 }
 // Web: lee el archivo de Drive desde Vercel y cuenta cuántos registros de la hoja no están aún en Supabase.
-async function verificarNuevosPend(btn){
+const cargaAutomatica=()=>document.getElementById('pend-auto').checked;
+let _colaAuto=Promise.resolve();
+// Carga automática, una hoja a la vez: verifica (si hace falta) y, si hay nuevos en una encuesta ya cargada, la importa.
+// Lo que no sea seguro (configuración dudosa, electoral) queda abierto para revisarlo a mano.
+function cargarNuevosAuto(botones,verificar=true){
+  _colaAuto=_colaAuto.then(async()=>{
+    const out=document.getElementById('pend-auto-res'); let cargadas=0, nuevos=0; const manual=[];
+    for(const [i,btn] of botones.entries()){
+      if(!btn.isConnected) continue;
+      const imp=btn.parentElement.querySelector('[data-archivo]'), nombre=`${imp.dataset.archivo} · ${imp.dataset.hoja}`;
+      out.style.color='var(--muted)'; out.textContent=`Carga automática ${i+1} de ${botones.length}: ${nombre}…`;
+      if(verificar){ const d=await verificarNuevosPend(btn,true); if(!d){ manual.push(`${nombre}: no se pudo verificar`); continue; } if(!(d.nuevos>0&&d.existentes>0)) continue; }
+      const r=await importarWeb(imp,undefined,true);
+      if(r.ok){ cargadas++; nuevos+=r.ins; } else manual.push(`${nombre}: ${r.motivo}`);
+    }
+    out.style.color=manual.length?'#f97316':'#16a34a';
+    out.innerHTML=`<b>Carga automática terminada:</b> ${nuevos.toLocaleString('es-CO')} registros nuevos en ${cargadas} encuesta(s).`
+      +manual.map(m=>`<div>Sin cargar, revisar a mano — ${h(m)}</div>`).join('');
+    if(cargadas&&!manual.length) await recargarPendientes();
+  }).catch(e=>{ const out=document.getElementById('pend-auto-res'); out.style.color='var(--red)'; out.textContent='La carga automática se detuvo: '+e.message; });
+  return _colaAuto;
+}
+async function verificarNuevosPend(btn,enCola=false){
   const res=btn.parentElement.querySelector('.vn-res');
   btn.disabled=true; btn.textContent='Leyendo Drive…'; res.textContent='';
   try{
@@ -2620,6 +2645,9 @@ async function verificarNuevosPend(btn){
     res.style.color=d.nuevos>0?'#16a34a':'var(--muted)';
     res.innerHTML=d.nuevos>0?`<b>${d.nuevos.toLocaleString('es-CO')} registros nuevos</b> de ${d.con_id.toLocaleString('es-CO')} con id (${d.existentes.toLocaleString('es-CO')} ya están)`:`Sin registros nuevos (${d.existentes.toLocaleString('es-CO')} ya están)`;
     btn.textContent='Verificar de nuevo';
+    // Encuesta ya cargada (algunos registros existen) con registros nuevos: se importa sola.
+    if(!enCola && d.nuevos>0 && d.existentes>0 && cargaAutomatica()) cargarNuevosAuto([btn],false);
+    return d;
   }catch(e){ res.style.color='var(--red)'; res.textContent=e.message; btn.textContent='Reintentar'; }
   finally{ btn.disabled=false; }
 }
@@ -2642,9 +2670,14 @@ async function postGz(accion,datos){
   return d;
 }
 // fuente = null → hoja del repositorio de Drive (la lee el servidor); {buffer} → archivo subido (lo lee el navegador).
-function importarWeb(btn,fuente){
+// auto=true: importa sin confirmar si la configuración es fiable; devuelve {ok,ins,motivo}.
+function importarWeb(btn,fuente,auto=false){
   const tr=btn.closest('tr'); const ya=tr.nextElementSibling;
-  if(ya&&ya.classList.contains('imp-panel')){ if(!ya._ocupado) ya.remove(); return; }
+  if(ya&&ya.classList.contains('imp-panel')){
+    if(ya._ocupado) return Promise.resolve({ok:false,motivo:'ya se está importando'});
+    ya.remove(); if(!auto) return;
+  }
+  let terminar; const fin=new Promise(r=>{ terminar=r; });
   const p=document.createElement('tr'); p.className='imp-panel';
   p.innerHTML=`<td colspan="${tr.children.length}" style="background:rgba(59,130,246,.06);padding:14px;white-space:normal;">
     <div class="ip-estado" style="font-size:13px;"><div class="spinner" style="margin:4px 0;"></div> Analizando una muestra de la hoja…</div>
@@ -2670,12 +2703,13 @@ function importarWeb(btn,fuente){
     const r=await XLSXWEB.leerFilas(fuente.buffer,datos.hoja,estado.desde,tamL);
     return postGz('importar_filas',{archivo:datos.archivo,hoja:datos.hoja,config,import_id:estado.importId,null_meta:estado.nullMeta,desde:estado.desde,encabezados:r.encabezados,filas:r.filas,hay_mas:r.hayMas});
   };
-  let cfg=null; const estado={desde:0,importId:null,nullMeta:0,ins:0,dup:0,proc:0,cfg:null};
+  let cfg=null, previaId=null; const estado={desde:0,importId:null,nullMeta:0,ins:0,dup:0,proc:0,cfg:null};
   const leerCfg=()=>{
     const t=E('.ip-mpio').value.trim(), m=t.match(/\((\d{5})\)\s*$/);
     const md=m?(_mpiosWeb.find(x=>x.id===m[1])||null):null;
     return {extracciones:E('.ip-regla').checked?[{from:'adset_name',delimiter:'_',position:0,target:'subregion'}]:[],
-            autoGeo:E('.ip-auto').checked?{levels:['municipio'],source:'adset_name'}:null,
+            autoGeo:E('.ip-auto').checked?(cfg&&cfg.autoGeo||{levels:['municipio'],source:'adset_name'}):null,
+            heredaDe:previaId,
             mpioDefault:md?{id:md.id,nombre:md.nombre,departamento:md.departamento}:null};
   };
   const pintaCfg=c=>{
@@ -2692,13 +2726,19 @@ function importarWeb(btn,fuente){
       if(!_mpiosWeb){ _mpiosWeb=(await postJson('geo_municipios',{})).municipios;
         if(!document.getElementById('dl-mpios')){ const dl=document.createElement('datalist'); dl.id='dl-mpios';
           dl.innerHTML=_mpiosWeb.map(m=>`<option value="${h(m.nombre)} — ${h(m.departamento)} (${m.id})">`).join(''); document.body.appendChild(dl); } }
-      const d=await muestra(null); cfg=d.config; pintaCfg(cfg);
+      const d=await muestra(null); cfg=d.config; previaId=d.previa_id||null; pintaCfg(cfg);
       resumen(d,d.tiene_carga_previa
         ?`<div style="margin-top:6px;color:var(--muted);">La configuración se tomó de la carga anterior de esta misma hoja y reproduce su ubicación en un <b>${d.coincidencia}%</b>. Revísala si cambió el contenido.</div>`
         :`<div style="margin-top:6px;color:#f97316;">Hoja sin carga previa: se usa la configuración estándar. Revisa el porcentaje con municipio y elige un municipio por defecto si hace falta.</div>`);
       E('.ip-cfg').style.display='flex'; E('.ip-acc').style.display='flex';
       E('.ip-go').textContent=`Importar ${n(btn.dataset.filas)} filas`;
-    }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; }
+      if(!auto) return;
+      const motivo=!d.tiene_carga_previa?'no se reconoce como una encuesta ya cargada'
+        :d.con_mapeo?'tiene mapeo de candidatos: cárgala desde la versión local'
+        :d.coincidencia==null||d.coincidencia<95?`no se pudo confirmar la configuración de ubicación (coincidencia ${d.coincidencia==null?'sin datos':d.coincidencia+'%'})`:null;
+      if(motivo){ terminar({ok:false,motivo}); return; }
+      E('.ip-go').onclick();
+    }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; terminar({ok:false,motivo:e.message}); }
   })();
   E('.ip-prob').onclick=async()=>{
     const b=E('.ip-prob'); b.disabled=true; b.textContent='Calculando…';
@@ -2722,12 +2762,15 @@ function importarWeb(btn,fuente){
       }
       est.style.color='#16a34a'; est.innerHTML=`<b>Importación terminada</b> (import #${estado.importId}): ${n(estado.proc)} filas procesadas · ${n(estado.ins)} nuevos · ${n(estado.dup)} duplicados.
         <div style="color:var(--muted);margin-top:4px;">Segmentación y Analítica pueden tardar más en su primera consulta hasta que se recalcule la caché de la nube.</div>`;
-      go.textContent='Listo'; p._ocupado=false; E('.ip-cfg').style.display='none'; loadLogs(); recargarPendientes();
+      go.textContent='Listo'; p._ocupado=false; E('.ip-cfg').style.display='none'; loadLogs(); if(!auto) recargarPendientes();
+      terminar({ok:true,ins:estado.ins});
     }catch(e){
+      terminar({ok:false,motivo:e.message});
       prog.style.color='var(--red)'; prog.textContent=e.message; go.disabled=false; p._ocupado=false;
       go.textContent=estado.importId?`Reanudar desde la fila ${n(estado.desde)}`:'Reintentar';
     }
   };
+  return fin;
 }
 let nubeTimer=null;
 async function nubeEstado(){
@@ -2776,6 +2819,11 @@ async function revisarRepositorio(){
     }while(d.listo===false && llamadas<60);
     if(d.listo===false) throw new Error('La revisión sigue incompleta; vuelve a pulsar «Revisar repositorio» para continuar.');
     pendCargado=true; renderPendientes(d);
+    // Web: las encuestas ya cargadas que cambiaron se verifican e importan solas.
+    if(!d.importable && cargaAutomatica()){
+      const botones=[...c.querySelectorAll('button[data-cambiada]')];
+      if(botones.length) cargarNuevosAuto(botones);
+    }
   }catch(e){
     c.innerHTML=`<p style="color:var(--red);font-size:13px;">No se pudo revisar: ${h(e.message)}</p>`;
   }finally{ btn.disabled=false; btn.textContent='↻ Revisar repositorio'; }
@@ -2783,6 +2831,9 @@ async function revisarRepositorio(){
 function renderPendientes(d){
   const c=document.getElementById('pend-container'), badge=document.getElementById('pend-badge');
   document.getElementById('pend-rev').textContent=d.revisado_en?'Última revisión: '+d.revisado_en.substring(0,16):'';
+  const lbl=document.getElementById('pend-auto-lbl');
+  lbl.style.display=d.importable===false?'inline-flex':'none';
+  document.getElementById('pend-auto').checked=localStorage.getItem('pendAuto')!=='0';
   if(!d.resumen){
     badge.style.display='none';
     c.innerHTML='<p style="color:var(--muted);font-size:13px;">Aún no se ha revisado el repositorio. Pulsa «Revisar repositorio».</p>'; return;
@@ -2802,7 +2853,7 @@ function renderPendientes(d){
       <td style="font-size:12px;color:var(--muted)">${fecha(p.modificado)}</td>
       <td style="font-size:11px;color:var(--muted);word-break:break-word;" title="${h(p.ruta)}">${h(p.ruta.replace(/[^/]*$/,''))}</td>
       ${d.importable?`<td><a class="btn btn-primary btn-sm" href="leads_import.html?drive=${encodeURIComponent(p.ref)}&hoja=${encodeURIComponent(p.hoja)}">Importar →</a></td>`
-        :`<td style="white-space:normal;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" onclick="verificarNuevosPend(this)">Verificar nuevos</button> <button class="btn btn-primary btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" data-archivo="${h(p.archivo)}" data-filas="${p.filas}" onclick="importarWeb(this)">Importar…</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
+        :`<td style="white-space:normal;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}"${p.cambiada?' data-cambiada="1"':''} onclick="verificarNuevosPend(this)">Verificar nuevos</button> <button class="btn btn-primary btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" data-archivo="${h(p.archivo)}" data-filas="${p.filas}" onclick="importarWeb(this)">Importar…</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
     </tr>`).join('');
   const tabla=d.pendientes.length
     ?`<div style="overflow-x:hidden;overflow-y:auto;max-height:480px;"><table class="log-table pend-tabla" style="width:100%;table-layout:fixed;white-space:normal;">

@@ -832,18 +832,30 @@ async function previewDesdeFilas({ encabezados, filas, archivo, hoja, config }) 
   const geo = await cargarGeo(); const refs = await referencias();
   const dic = construirDiccionarioNombres(refs.dicFilas);
   if (config) return { ok: true, ...(await resumenConfig(encabezados, filas, tipos, config, geo, dic, T)) };
-  const previa = archivo ? await queryOne(`SELECT id FROM ${T}.import_log WHERE archivo = $1 AND hoja = $2 AND COALESCE(tipo,'leads') = 'leads' ORDER BY id DESC LIMIT 1`, [archivo, hoja]) : null;
   const REGLA = [{ from: 'adset_name', delimiter: '_', position: 0, target: 'subregion' }];
   let mejor = { extracciones: [], autoGeo: { levels: ['municipio'], source: 'adset_name' }, mpioDefault: null }, coincidencia = null, dominante = null;
+  // ¿La encuesta ya está cargada? Por nombre de archivo y hoja, o porque la mayoría de los registros de la muestra ya existen
+  // (la misma encuesta copiada o renombrada). Se compara contra TODOS los registros ya guardados, no solo la última carga:
+  // tras una carga incremental la última solo contiene los nuevos.
+  const porNombre = archivo ? await queryOne(`SELECT id, tipo FROM ${T}.import_log WHERE archivo = $1 AND hoja = $2 ORDER BY id DESC LIMIT 1`, [archivo, hoja]) : null;
+  const ids = construirLeads(encabezados, filas, tipos, { geo, dicNombres: dic, tipoImport: 'leads', extracciones: [], autoGeo: null, mpioDefault: null }).leads.map((x) => x.lead.id);
+  const prev = ids.length ? await query(`SELECT l.id, l.id_geo, l.import_id, il.tipo FROM ${T}.import_log_leads l JOIN ${T}.import_log il ON il.id = l.import_id WHERE l.id = ANY($1::text[])`, [ids]) : [];
+  const previa = Boolean(porNombre) || (ids.length > 0 && prev.length >= ids.length * 0.5);
+  // Carga de la que se hereda la clasificación electoral: la del mismo nombre o la que más registros comparte.
+  const porImport = new Map(); for (const x of prev) porImport.set(x.import_id, (porImport.get(x.import_id) || 0) + 1);
+  const previaId = previa ? (porNombre?.id ?? [...porImport.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null) : null;
+  const electoral = porNombre?.tipo === 'electoral' || prev.some((x) => x.tipo === 'electoral');
+  // Con mapeo de candidatos (import_electoral) la web no puede reproducir los conteos: esa carga queda para la versión local.
+  const conMapeo = previa && electoral ? Boolean(await queryOne(`SELECT 1 AS n FROM ${T}.import_electoral WHERE import_id = ANY($1::int[]) LIMIT 1`, [[...porImport.keys(), ...(porNombre ? [porNombre.id] : [])]])) : false;
   if (previa) {
-    const prev = await query(`SELECT id, id_geo FROM ${T}.import_log_leads WHERE import_id = $1`, [previa.id]);
     const pm = new Map(prev.map((x) => [x.id, x.id_geo ?? null]));
     const cont = new Map(); for (const x of prev) if ((x.id_geo || '').length >= 5) cont.set(x.id_geo.slice(0, 5), (cont.get(x.id_geo.slice(0, 5)) || 0) + 1);
     const top = [...cont.entries()].sort((a, b) => b[1] - a[1])[0];
     const m = top ? geo.munPorId.get(top[0]) : null;
     if (m) dominante = { id: m.id, nombre: m.nombre, departamento: geo.depPorId.get(m.id_departamento)?.nombre || '' };
     let mejorPct = -1;
-    for (const ex of [[], REGLA]) for (const auto of [null, { levels: ['municipio'], source: 'adset_name' }]) for (const md of [null, dominante]) {
+    const AUTOS = [null, { levels: ['municipio'], source: 'adset_name' }, { levels: ['geo_departamento', 'municipio'], source: 'adset_name' }];
+    for (const ex of [[], REGLA]) for (const auto of AUTOS) for (const md of dominante ? [null, dominante] : [null]) {
       const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: dic, tipoImport: 'leads', extracciones: ex, autoGeo: auto, mpioDefault: md });
       let ok = 0, n = 0; for (const { lead } of r.leads) { if (!pm.has(lead.id)) continue; n++; if ((lead.id_geo ?? null) === pm.get(lead.id)) ok++; }
       if (!n) continue;
@@ -851,7 +863,7 @@ async function previewDesdeFilas({ encabezados, filas, archivo, hoja, config }) 
       if (pct > mejorPct + 1e-9) { mejorPct = pct; mejor = { extracciones: ex, autoGeo: auto, mpioDefault: md }; coincidencia = Math.round(pct * 1000) / 10; }
     }
   }
-  return { ok: true, ...(await resumenConfig(encabezados, filas, tipos, mejor, geo, dic, T)), config: mejor, coincidencia, tiene_carga_previa: Boolean(previa), dominante,
+  return { ok: true, ...(await resumenConfig(encabezados, filas, tipos, mejor, geo, dic, T)), config: mejor, coincidencia, tiene_carga_previa: previa, previa_electoral: electoral, con_mapeo: conMapeo, previa_id: previaId, dominante,
     columnas: encabezados.map((h, i) => ({ h, tipo: tipos[i] })).filter((c) => c.h !== null && c.tipo !== '__skip' && c.tipo !== '__eav').map((c) => `${c.h} → ${c.tipo}`),
     preguntas: tipos.filter((t) => t === '__eav').length, ms: Date.now() - t0 };
 }
@@ -864,7 +876,7 @@ async function loteDesdeFilas({ encabezados, filas, hayMas, desde, archivo, hoja
   const geo = await cargarGeo(); const refs = await referencias();
   const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: construirDiccionarioNombres(refs.dicFilas), tipoImport: 'leads',
     extracciones: config.extracciones || [], autoGeo: config.autoGeo || null, mpioDefault: config.mpioDefault || null });
-  if (!importId) importId = await crearImportacion({ archivo, hoja, notas: 'Importado desde la web', urlArchivo });
+  if (!importId) importId = await crearImportacion({ archivo, hoja, notas: 'Importado desde la web', urlArchivo, heredaDe: Number(config.heredaDe) || null });
   const w = await escribirLote(importId, r.leads, refs, { proc: r.proc, dupFile: r.dupFile });
   nullMeta += r.nullMeta;
   if (!hayMas) await cerrarImportacion(importId, { nullMeta });
