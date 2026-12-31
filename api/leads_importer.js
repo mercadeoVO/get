@@ -202,8 +202,23 @@ export const ACCIONES = {
     };
   },
 
+  // Elimina una carga (solo administradores). Las claves foráneas borran en cascada sus leads, respuestas y conteos electorales;
+  // los registros que ya venían de otra carga no se tocan. No se puede deshacer.
+  async delete_import({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    if (req.method !== 'POST') return { __status: 405, ok: false, error: 'Usar POST.' };
+    const id = Number(body.id);
+    if (!Number.isInteger(id) || id <= 0) return { __status: 400, ok: false, error: 'ID de importación inválido.' };
+    const leads = Number((await queryOne(`SELECT count(*) AS n FROM ${T}.import_log_leads WHERE import_id = $1`, [id])).n);
+    if (!(await query(`DELETE FROM ${T}.import_log WHERE id = $1 RETURNING id`, [id])).length) return { __status: 404, ok: false, error: `La carga #${id} ya no existe.` };
+    // El id puede reutilizarse en la siguiente carga: se vacía la caché para que no devuelva datos de la borrada.
+    await query(`DELETE FROM ${T}.cache_dims`).catch(() => {});
+    await cerrarImportacion(id);   // sin filas propias ya: solo recalcula los pesos de estimación por subregión
+    return { ok: true, id, leads };
+  },
+
   async logs() {
-    const rows = await query(`SELECT * FROM ${T}.v_import_resumen LIMIT 50`);
+    const rows = await query(`SELECT * FROM ${T}.v_import_resumen LIMIT 500`);
     return { ok: true, logs: rows };
   },
 
