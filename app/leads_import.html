@@ -2562,8 +2562,8 @@ async function loadLogs(){
         : `<span title="Leads" style="font-size:13px;opacity:.35;">${ic('list')}</span>`;
       // En la web solo existe eliminar (administradores); enriquecer es de la versión local
       const acciones = !window.ES_WEB ? btnEnrich+btnDel : (!esAdminWeb ? '' :
-        `<button class="btn btn-outline btn-sm" style="color:var(--red);border-color:var(--red);padding:2px 10px;" data-id="${l.id}" data-archivo="${h(l.archivo)}" data-hoja="${h(l.hoja)}" data-leads="${l.leads_en_bd}"
-          onclick="deleteImport(this.dataset.id,this.dataset.archivo,this.dataset.hoja,this.dataset.leads)">${ic('trash')} Eliminar</button>`);
+        `<button title="Eliminar esta carga y sus leads" aria-label="Eliminar carga" style="background:none;border:none;cursor:pointer;color:var(--red);padding:2px 4px;line-height:1;" data-id="${l.id}" data-archivo="${h(l.archivo)}" data-hoja="${h(l.hoja)}" data-leads="${l.leads_en_bd}"
+          onclick="deleteImport(this.dataset.id,this.dataset.archivo,this.dataset.hoja,this.dataset.leads)">${ic('trash')}</button>`);
       return `<tr>
         <td style="color:var(--muted);font-size:12px;">${l.id}</td>
         <td style="text-align:center;">${tipoIcon}</td>
