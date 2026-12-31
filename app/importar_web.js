@@ -1,7 +1,7 @@
 // Web (Vercel): la importación manual usa el mismo asistente por pasos que la versión local
-// (Hojas → Columnas → Confirmar). Las encuestas ya cargadas, cuando su configuración es fiable,
-// se cargan solas sin pasar por el mapeo. Los temas se clasifican solos y se revisan después en
-// «Temas pendientes»; el mapeo de candidatos sigue siendo de la versión local.
+// (Hojas → Columnas → Temas → Confirmar). Las encuestas ya cargadas, cuando su configuración es fiable,
+// se cargan solas sin pasar por el mapeo. El mapeo de candidatos sigue siendo
+// de la versión local.
 
 const nf = x => Number(x||0).toLocaleString('es-CO');
 const hojaWeb = nombre => state.web.hojas[nombre];
@@ -55,6 +55,33 @@ async function webImportarHoja(nombre,config,avance){
     const seg=(Date.now()-t)/1000; tam=Math.round(Math.min(6000,Math.max(500,seg>35?tam*0.6:seg<15?tam*1.4:tam)));
     if(!d.hay_mas) return est;
   }
+}
+
+// Respuestas únicas por pregunta para el paso «Temas»
+async function webValores(){
+  const out={};
+  for(const nombre of state.selectedSheets){
+    const w=hojaWeb(nombre);
+    let parte;
+    if(w.fuente.ref) parte=(await postJson('importar_valores',{ref:w.fuente.ref,hoja:nombre,headers:state.temasHeaders})).preguntas;
+    else{
+      const r=await XLSXWEB.leerFilas(w.fuente.buffer,nombre,0);
+      parte={};
+      state.temasHeaders.forEach(cab=>{
+        const i=r.encabezados.findIndex(x=>String(x)===cab); if(i<0) return;
+        const clave=state.temasPreguntas.find(p=>p.header===cab)?.clave??cab, m=new Map(); let vacias=0, truncado=false;
+        for(const f of r.filas){ const v=String(f[i]??'').trim().slice(0,200);
+          if(!v) vacias++; else if(!m.has(v)&&m.size>=200) truncado=true; else m.set(v,(m.get(v)||0)+1); }
+        parte[clave]={valores:[...m].sort((a,b)=>b[1]-a[1]).map(([valor,n])=>({valor,n})),truncado,vacias};
+      });
+    }
+    for(const [preg,info] of Object.entries(parte)){
+      if(!out[preg]){ out[preg]=info; continue; }
+      const m=new Map(out[preg].valores.map(v=>[v.valor,v.n])); info.valores.forEach(v=>m.set(v.valor,(m.get(v.valor)||0)+v.n));
+      out[preg]={valores:[...m].sort((a,b)=>b[1]-a[1]).map(([valor,n])=>({valor,n})),truncado:out[preg].truncado||info.truncado,vacias:out[preg].vacias+info.vacias};
+    }
+  }
+  return out;
 }
 
 // ─── Antes del mapeo: cargar solas las hojas ya cargadas ───
@@ -170,7 +197,7 @@ async function webConfirmar(){
         e=>aviso('appr-result','info',`Importando «${h(nombre)}»… fila ${nf(e.desde)} · ${nf(e.ins)} nuevos`));
       hechas.push(`<b>«${h(nombre)}»</b> (import #${r.importId}): ${nf(r.proc)} filas procesadas · ${nf(r.ins)} nuevos · ${nf(r.dup)} duplicados.`);
     }
-    aviso('appr-result','info',`<b>Importación terminada.</b><br>${hechas.join('<br>')}<br><br>Los temas se clasificaron solos: revísalos en <a href="leads_temas_pendientes.html">Temas pendientes</a>.
+    aviso('appr-result','info',`<b>Importación terminada.</b><br>${hechas.join('<br>')}<br><br>Lo que no confirmaste en «Temas» queda en <a href="leads_temas_pendientes.html">Temas pendientes</a>.
       <div style="margin-top:10px;"><button class="btn btn-primary btn-sm" onclick="resetAll()">+ Nueva importación</button></div>`);
     loadLogs(); loadStats(); recargarPendientes(); loadTemasPendientesCount();
   }catch(e){

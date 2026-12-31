@@ -608,7 +608,7 @@ const GEO_LEVELS = [
 // ─── Utils ────────────────────────────────────────────────────────────────
 function h(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function goStep(n){
-  if(window.ES_WEB && (n===4||n===35)) n=3;
+  if(window.ES_WEB && n===35) n=3;   // el mapeo de candidatos es de la versión local
   // n puede ser 1,2,3,35,4,5 (4=Temas, 5=Confirmar; 35=Electoral, sub-paso entre 3 y 4)
   [1,2,3,35,4,5].forEach(i=>{
     document.getElementById('step-'+i).style.display = i===n?'block':'none';
@@ -1938,7 +1938,7 @@ function goToStepTemas(){
     renderLocCard();
     return;
   }
-  if(window.ES_WEB){ state.electoralCtx=null; goToStep5(); return; }   // temas y candidatos: después / en local
+  if(window.ES_WEB){ state.electoralCtx=null; openTemasStep(); return; }   // sin paso de candidatos (versión local)
   if(hasElectoralFields() && !state.electoralCtx){
     renderStep35();
     goStep(35);
@@ -1975,7 +1975,7 @@ async function openTemasStep(){
   }
   body.innerHTML='<div class="spinner" style="margin:8px 0;"></div>';
   try{
-    const fd=new FormData();
+    const fd=new URLSearchParams();
     fd.append('headers', JSON.stringify(state.temasHeaders));
     const d=await fetch(API+'?action=registrar_preguntas',{method:'POST',body:fd}).then(r=>r.json());
     if(!d.ok) throw new Error(d.error||'Error desconocido');
@@ -2027,7 +2027,7 @@ async function guardarTemaItem(preguntaId){
   const editor=document.querySelector('.editor-temas[data-pregunta-id="'+preguntaId+'"]');
   const ids=Array.from(editor.querySelectorAll('input[type=checkbox]:checked')).map(c=>c.value);
   if(ids.length===0){ alert('Selecciona al menos un tema/subtema.'); return; }
-  const fd=new FormData();
+  const fd=new URLSearchParams();
   fd.append('pregunta_id', preguntaId);
   fd.append('tema_ids', ids.join(','));
   const d=await fetch(API+'?action=temas_guardar',{method:'POST',body:fd}).then(r=>r.json());
@@ -2055,7 +2055,7 @@ function electoralChips(p){
 }
 // Confirma o corrige a mano si una pregunta es electoral (se guarda en el catálogo de preguntas)
 async function setPreguntaElectoral(preguntaId,val){
-  const fd=new FormData(); fd.append('pregunta_id',preguntaId); fd.append('es_electoral',val);
+  const fd=new URLSearchParams(); fd.append('pregunta_id',preguntaId); fd.append('es_electoral',val);
   try{
     const d=await fetch(API+'?action=pregunta_electoral_set',{method:'POST',body:fd}).then(r=>r.json());
     if(!d.ok) throw new Error(d.error||'Error');
@@ -2075,7 +2075,7 @@ async function editarPreguntaImport(preguntaId){
   if(!item) return;
   const nuevo=prompt('Texto de la pregunta (las respuestas y la clasificación se conservan):', item.pregunta);
   if(nuevo===null || !nuevo.trim() || nuevo.trim()===item.pregunta.trim()) return;
-  const fd=new FormData(); fd.append('pregunta_id',preguntaId); fd.append('pregunta',nuevo.trim());
+  const fd=new URLSearchParams(); fd.append('pregunta_id',preguntaId); fd.append('pregunta',nuevo.trim());
   try{
     const d=await fetch(API+'?action=pregunta_editar',{method:'POST',body:fd}).then(r=>r.json());
     if(!d.ok) throw new Error(d.error||'Error');
@@ -2098,6 +2098,7 @@ function origenPregunta(p){
 // Respuestas únicas de cada pregunta (leídas del Excel que se está importando) en un desplegable a la derecha
 async function cargarValoresUnicos(){
   try{
+    if(window.ES_WEB){ state.temasValores=await webValores(); if(document.getElementById('temas-body')) renderTemasStep(); return; }
     const fd=new FormData();
     fd.append('temp_id', state.tempId);
     fd.append('sheets', JSON.stringify(state.selectedSheets||[]));
@@ -2953,14 +2954,13 @@ loadTemasPendientesCount();
 <script>
 if(window.ES_WEB){   // web: por ahora solo consulta (importar desde la nube llega por fases)
   document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: importar hojas del repositorio de Drive.</b>
-  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">«Importar…» (o <b>subir un .xlsx</b>) abre los pasos de Hojas, Columnas y Confirmar; las encuestas ya cargadas suben solas sus registros nuevos (solo administradores). Los temas se revisan después en «Temas pendientes»; el mapeo de candidatos sigue en <code>http://localhost/get/</code>.</p></div>`);
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">«Importar…» (o <b>subir un .xlsx</b>) abre los pasos de Hojas, Columnas, Temas y Confirmar; las encuestas ya cargadas suben solas sus registros nuevos (solo administradores). El mapeo de candidatos sigue en <code>http://localhost/get/</code>.</p></div>`);
   import('./xlsx_lib.js').then(m=>{ window.XLSXWEB=m; }).catch(()=>{});
   const up=document.querySelector('#step-1 .card .drop-zone'); if(up){ const t=up.closest('.card').querySelector('.card-title'); if(t) t.textContent='Subir archivo Excel de Meta Ads (.xlsx)'; }
   const cn=document.getElementById('card-nube'); if(cn) cn.style.display='none';
   document.querySelector('#log-actions [onclick="confirmResetDB()"]')?.remove();
-  const vt=document.querySelector('#step-5 [onclick="goStep(4)"]'); if(vt) vt.textContent='← Revisar columnas';
 }
 </script>
-<script src="importar_web.js?v=1"></script>
+<script src="importar_web.js?v=2"></script>
 </body>
 </html>

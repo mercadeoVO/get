@@ -8,10 +8,10 @@ import { query, queryOne, getPool, paramBag } from './_lib/db.js';
 import { requireUser } from './_lib/auth.js';
 import { driveConfigurado, descargar as descargarDrive, listarArbol as listarArbolDrive } from './_lib/drive.js';
 import { leerColumna as leerColumnaXlsx, leerHojas as leerHojasXlsx, leerFilas as leerFilasXlsx, esEstructuraEncuesta } from './_lib/xlsx.js';
-import { tiposDeColumna, construirLeads, construirDiccionarioNombres } from './_lib/importar.js';
+import { tiposDeColumna, construirLeads, construirDiccionarioNombres, normalizarPregunta } from './_lib/importar.js';
 import { normalizeLeadId } from './_lib/importar_norm.js';
 import { cargarGeo } from './_lib/importar_geo.js';
-import { cargarReferencias, crearImportacion, escribirLote, cerrarImportacion } from './_lib/importar_db.js';
+import { cargarReferencias, crearImportacion, escribirLote, cerrarImportacion, registrarPreguntasSueltas } from './_lib/importar_db.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
 
 const T = 'c98_get';
@@ -420,6 +420,80 @@ export const ACCIONES = {
     let existentes = 0;
     for (let i = 0; i < lista.length; i += 20000) existentes += Number((await queryOne(`SELECT COUNT(*) AS n FROM ${T}.import_log_leads WHERE id = ANY($1::text[])`, [lista.slice(i, i + 20000)])).n);
     return { ok: true, con_id: lista.length, existentes, nuevos: lista.length - existentes };
+  },
+
+  // ── Paso «Temas» del asistente (port de registrar_preguntas, temas_guardar, pregunta_electoral_set y pregunta_editar) ──
+  async registrar_preguntas({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const headers = [...new Set((typeof body.headers === 'string' ? JSON.parse(body.headers) : body.headers || []).map(String).filter(Boolean))];
+    const claves = headers.map((h) => normalizarPregunta(h));
+    const { preguntas: ids } = await registrarPreguntasSueltas([...new Set(claves)], await referencias());
+    const lista = [...new Set(ids.values())];
+    const [catalogo, filas, temas, candidatos] = await Promise.all([
+      query(`SELECT id, dominio, tema, subtema, codigo FROM ${T}.dim_tema ORDER BY codigo`),
+      query(`SELECT id, pregunta, es_electoral FROM ${T}.import_log_leads_preguntas WHERE id = ANY($1::int[])`, [lista]),
+      query(`SELECT pt.pregunta_id, dt.id AS tema_id, dt.codigo, dt.tema, dt.subtema, pt.pendiente_revision FROM ${T}.pregunta_tema pt
+             JOIN ${T}.dim_tema dt ON dt.id = pt.tema_id WHERE pt.pregunta_id = ANY($1::int[])`, [lista]),
+      query(`SELECT id_candidato, nombre_completo FROM ${T}.dim_candidato`),
+    ]);
+    const cat = candidatos.map((c) => ({ id_candidato: c.id_candidato, nombre: c.nombre_completo, norm: normBasico(c.nombre_completo || '') }));
+    const porId = new Map(filas.map((f) => [f.id, f]));
+    const preguntas = headers.map((header, i) => {
+      const f = porId.get(ids.get(claves[i])); if (!f) return null;
+      const electoral = analizarElectoral(cat, claves[i].toLowerCase());
+      return { header, pregunta_id: f.id, pregunta: f.pregunta, clave: claves[i], es_electoral: Number(f.es_electoral) || 0, electoral,
+        sugerida_electoral: !Number(f.es_electoral) && electoral ? 1 : 0, temas: temas.filter((t) => t.pregunta_id === f.id) };
+    }).filter(Boolean);
+    return { ok: true, preguntas, catalogo };
+  },
+
+  async temas_guardar({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const id = Number(body.pregunta_id), temas = [...new Set(String(body.tema_ids || '').split(',').map(Number).filter(Boolean))];
+    if (!id || req.method !== 'POST') return { __status: 400, ok: false, error: 'Falta pregunta_id.' };
+    const cli = await getPool().connect();
+    try {
+      await cli.query('BEGIN'); await cli.query('SELECT pg_advisory_xact_lock(7002)');   // mismo bloqueo que los lotes
+      await cli.query(`DELETE FROM ${T}.pregunta_tema WHERE pregunta_id = $1`, [id]);
+      await cli.query(`INSERT INTO ${T}.pregunta_tema (id, pregunta_id, tema_id, origen, pendiente_revision, creado_en)
+        SELECT (SELECT COALESCE(MAX(id),0) FROM ${T}.pregunta_tema) + x.n, $1, x.t, 'manual', 0, now() FROM unnest($2::int[]) WITH ORDINALITY AS x(t, n)`, [id, temas]);
+      await cli.query('COMMIT');
+    } catch (e) { await cli.query('ROLLBACK').catch(() => {}); throw e; } finally { cli.release(); }
+    await query(`DELETE FROM ${T}.cache_dims`).catch(() => {});
+    return { ok: true, pregunta_id: id, tema_ids: temas };
+  },
+
+  async pregunta_electoral_set({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const id = Number(body.pregunta_id), val = Number(body.es_electoral) ? 1 : 0;
+    if (!id || req.method !== 'POST') return { __status: 400, ok: false, error: 'Falta pregunta_id.' };
+    await query(`UPDATE ${T}.import_log_leads_preguntas SET es_electoral = $2 WHERE id = $1`, [id, val]);
+    await query(`DELETE FROM ${T}.cache_dims`).catch(() => {});
+    return { ok: true, pregunta_id: id, es_electoral: val };
+  },
+
+  // El texto anterior queda como alias: las próximas importaciones con ese encabezado caen en la misma pregunta.
+  async pregunta_editar({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const id = Number(body.pregunta_id), texto = String(body.pregunta || '').trim();
+    if (!id || !texto || texto.length > 500 || req.method !== 'POST') return { __status: 400, ok: false, error: 'Texto de pregunta no válido.' };
+    const otra = await queryOne(`SELECT 1 AS n FROM ${T}.import_log_leads_preguntas WHERE pregunta = $1 AND id <> $2
+      UNION SELECT 1 FROM ${T}.import_log_leads_preguntas_alias WHERE alias = $1 AND pregunta_id <> $2 LIMIT 1`, [texto, id]);
+    if (otra) return { __status: 409, ok: false, error: 'Ese texto ya lo usa (o lo usó) otra pregunta.' };
+    const ant = await queryOne(`SELECT pregunta FROM ${T}.import_log_leads_preguntas WHERE id = $1`, [id]);
+    if (!ant) return { __status: 404, ok: false, error: 'La pregunta no existe.' };
+    await query(`DELETE FROM ${T}.import_log_leads_preguntas_alias WHERE alias = $1 OR alias = $2`, [texto, ant.pregunta]);
+    if (ant.pregunta !== texto) await query(`INSERT INTO ${T}.import_log_leads_preguntas_alias (alias, pregunta_id, creado_en) VALUES ($1, $2, now())`, [ant.pregunta, id]);
+    await query(`UPDATE ${T}.import_log_leads_preguntas SET pregunta = $2 WHERE id = $1`, [id, texto]);
+    await query(`DELETE FROM ${T}.cache_dims`).catch(() => {});
+    return { ok: true, pregunta_id: id, pregunta: texto };
+  },
+
+  // Valores distintos por pregunta de una hoja de Drive (los de un archivo subido los cuenta el navegador).
+  async importar_valores({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const { encabezados, filas } = await leerFilasXlsx((await descargarCacheado(body.ref)).buffer, body.hoja);
+    return { ok: true, preguntas: contarValores(encabezados, filas, body.headers || [], normalizarPregunta) };
   },
 
   async geo_municipios() {
@@ -915,6 +989,21 @@ const FIJAS = new Set(['lead_id', 'created_time', 'ad_id', 'ad_name', 'adset_id'
 function aplicarMapeo(tipos, mapeo) {
   if (!mapeo) return tipos;
   return tipos.map((t, i) => (!FIJAS.has(t) && DESTINOS.has(mapeo[i]) ? mapeo[i] : t));
+}
+
+// Igual que 'valores_unicos' del PHP: hasta 200 valores distintos por pregunta, del más al menos frecuente.
+function contarValores(encabezados, filas, headers, normalizar) {
+  const quiero = new Map(headers.map((h) => [String(h), normalizar(h)]));
+  const idx = []; encabezados.forEach((h, i) => { if (h !== null && quiero.has(String(h))) idx.push([i, quiero.get(String(h))]); });
+  const cont = new Map();
+  for (const f of filas) for (const [i, preg] of idx) {
+    const c = cont.get(preg) || { m: new Map(), truncado: false, vacias: 0 }; cont.set(preg, c);
+    const v = String(f[i] ?? '').trim().slice(0, 200);
+    if (v === '') c.vacias++;
+    else if (!c.m.has(v) && c.m.size >= 200) c.truncado = true;
+    else c.m.set(v, (c.m.get(v) || 0) + 1);
+  }
+  return Object.fromEntries([...cont].map(([p, c]) => [p, { valores: [...c.m].sort((a, b) => b[1] - a[1]).map(([valor, n]) => ({ valor, n })), truncado: c.truncado, vacias: c.vacias }]));
 }
 
 // Escribe un lote ya leído (Drive o archivo subido).

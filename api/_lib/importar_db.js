@@ -57,6 +57,40 @@ const fechaCampana = (c) => {
   return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 };
 
+/** Reconoce o crea en el catálogo las preguntas (texto normalizado) y clasifica las nuevas por palabras clave.
+ *  Va dentro de una transacción con el bloqueo LOCK. Devuelve { preguntas: Map(texto → id), nuevas }. */
+export async function registrarPreguntas(cli, lista, refs) {
+  const preguntas = new Map(); let creadas = 0;
+    if (lista.length) {
+      const alias = await cli.query(`SELECT a.alias, a.pregunta_id FROM ${T}.import_log_leads_preguntas_alias a JOIN ${T}.import_log_leads_preguntas p ON p.id = a.pregunta_id WHERE a.alias = ANY($1::text[])`, [lista]);
+      for (const a of alias.rows) preguntas.set(a.alias, a.pregunta_id);
+      const resto = lista.filter((p) => !preguntas.has(p));
+      if (resto.length) {
+        // coincidencia sin distinguir mayúsculas ni tildes (como la collation del PHP)
+        const quita = (s) => lower(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const ex = await cli.query(`SELECT id, pregunta FROM ${T}.import_log_leads_preguntas ORDER BY id`);   // ~1.300 filas: se compara en JS
+        const porSin = new Map(); for (const e of ex.rows) { const k = quita(e.pregunta); if (!porSin.has(k)) porSin.set(k, e.id); }
+        const nuevas = [];
+        for (const p of resto) { const id = porSin.get(quita(p)); if (id) preguntas.set(p, id); else nuevas.push(p); }
+        if (nuevas.length) {
+          const b0 = Number((await cli.query(`SELECT COALESCE(MAX(id),0) AS m FROM ${T}.import_log_leads_preguntas`)).rows[0].m);
+          const rows = nuevas.map((p, i) => ({ id: b0 + i + 1, pregunta: p, es: esElectoral(lower(p), refs.candidatos) ? 1 : 0 }));
+          await cli.query(`INSERT INTO ${T}.import_log_leads_preguntas (id, pregunta, es_electoral) SELECT id, pregunta, es FROM jsonb_to_recordset($1::jsonb) AS x(id int, pregunta text, es smallint)`, [JSON.stringify(rows)]);
+          for (const r of rows) preguntas.set(r.pregunta, r.id);
+          creadas = rows.length;
+          const pt = []; let t0 = Number((await cli.query(`SELECT COALESCE(MAX(id),0) AS m FROM ${T}.pregunta_tema`)).rows[0].m);
+          for (const r of rows) if (!r.es) {
+            const pl = lower(r.pregunta);
+            for (const tm of refs.temasKw) if (tm.kws.some((kw) => pl.includes(kw))) pt.push({ id: ++t0, pregunta_id: r.id, tema_id: tm.id });
+          }
+          if (pt.length) await cli.query(`INSERT INTO ${T}.pregunta_tema (id, pregunta_id, tema_id, origen, pendiente_revision, creado_en)
+            SELECT id, pregunta_id, tema_id, 'auto', 1, now() FROM jsonb_to_recordset($1::jsonb) AS x(id int, pregunta_id int, tema_id int) ON CONFLICT (pregunta_id, tema_id) DO NOTHING`, [JSON.stringify(pt)]);
+        }
+      }
+    }
+  return { preguntas, nuevas: creadas };
+}
+
 /**
  * Escribe un lote. `items` = [{lead, eav}] ya construidos (construirLeads). Devuelve los contadores del lote.
  */
@@ -117,37 +151,10 @@ export async function escribirLote(importId, items, refs, meta = {}) {
     }
 
     // 4) catálogo de preguntas
-    const preguntas = new Map();   // pregNorm → id
     const brutas = new Set();
     for (const it of items) for (const k of it.eav.keys()) brutas.add(normalizarPregunta(k));
-    const lista = [...brutas];
-    if (lista.length) {
-      const alias = await cli.query(`SELECT a.alias, a.pregunta_id FROM ${T}.import_log_leads_preguntas_alias a JOIN ${T}.import_log_leads_preguntas p ON p.id = a.pregunta_id WHERE a.alias = ANY($1::text[])`, [lista]);
-      for (const a of alias.rows) preguntas.set(a.alias, a.pregunta_id);
-      const resto = lista.filter((p) => !preguntas.has(p));
-      if (resto.length) {
-        // coincidencia sin distinguir mayúsculas ni tildes (como la collation del PHP)
-        const quita = (s) => lower(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        const ex = await cli.query(`SELECT id, pregunta FROM ${T}.import_log_leads_preguntas ORDER BY id`);   // ~1.300 filas: se compara en JS
-        const porSin = new Map(); for (const e of ex.rows) { const k = quita(e.pregunta); if (!porSin.has(k)) porSin.set(k, e.id); }
-        const nuevas = [];
-        for (const p of resto) { const id = porSin.get(quita(p)); if (id) preguntas.set(p, id); else nuevas.push(p); }
-        if (nuevas.length) {
-          const b0 = Number((await cli.query(`SELECT COALESCE(MAX(id),0) AS m FROM ${T}.import_log_leads_preguntas`)).rows[0].m);
-          const rows = nuevas.map((p, i) => ({ id: b0 + i + 1, pregunta: p, es: esElectoral(lower(p), refs.candidatos) ? 1 : 0 }));
-          await cli.query(`INSERT INTO ${T}.import_log_leads_preguntas (id, pregunta, es_electoral) SELECT id, pregunta, es FROM jsonb_to_recordset($1::jsonb) AS x(id int, pregunta text, es smallint)`, [JSON.stringify(rows)]);
-          for (const r of rows) preguntas.set(r.pregunta, r.id);
-          res.preguntasNuevas = rows.length;
-          const pt = []; let t0 = Number((await cli.query(`SELECT COALESCE(MAX(id),0) AS m FROM ${T}.pregunta_tema`)).rows[0].m);
-          for (const r of rows) if (!r.es) {
-            const pl = lower(r.pregunta);
-            for (const tm of refs.temasKw) if (tm.kws.some((kw) => pl.includes(kw))) pt.push({ id: ++t0, pregunta_id: r.id, tema_id: tm.id });
-          }
-          if (pt.length) await cli.query(`INSERT INTO ${T}.pregunta_tema (id, pregunta_id, tema_id, origen, pendiente_revision, creado_en)
-            SELECT id, pregunta_id, tema_id, 'auto', 1, now() FROM jsonb_to_recordset($1::jsonb) AS x(id int, pregunta_id int, tema_id int) ON CONFLICT (pregunta_id, tema_id) DO NOTHING`, [JSON.stringify(pt)]);
-        }
-      }
-    }
+    const { preguntas, nuevas: preguntasNuevas } = await registrarPreguntas(cli, [...brutas], refs);
+    res.preguntasNuevas = preguntasNuevas;
 
     // 5) respuestas (si el lead ya tenía esa pregunta, gana la del archivo más reciente)
     const resp = new Map();
@@ -195,5 +202,15 @@ export async function cerrarImportacion(importId, { nullMeta = 0 } = {}) {
     await cli.query(`INSERT INTO ${T}.geo_peso_estimacion (grupo, id_municipio, n_leads, peso, calculado_en)
       SELECT t.grupo, t.id_municipio, t.n, t.n::numeric / s.total, now() FROM (${u}) t JOIN (SELECT grupo, SUM(n) AS total FROM (${u}) x GROUP BY grupo) s ON s.grupo = t.grupo`);
     await cli.query('COMMIT');
+  } catch (e) { await cli.query('ROLLBACK').catch(() => {}); throw e; } finally { cli.release(); }
+}
+
+/** Misma transacción y bloqueo que los lotes, para registrar preguntas desde el paso «Temas» (antes de importar). */
+export async function registrarPreguntasSueltas(lista, refs) {
+  const cli = await getPool().connect();
+  try {
+    await cli.query('BEGIN'); await cli.query('SELECT pg_advisory_xact_lock($1)', [LOCK]);
+    const r = await registrarPreguntas(cli, lista, refs);
+    await cli.query('COMMIT'); return r;
   } catch (e) { await cli.query('ROLLBACK').catch(() => {}); throw e; } finally { cli.release(); }
 }
