@@ -2628,7 +2628,7 @@ function cargarNuevosAuto(botones,verificar=true){
       const imp=btn.parentElement.querySelector('[data-archivo]'), nombre=`${imp.dataset.archivo} · ${imp.dataset.hoja}`;
       out.style.color='var(--muted)'; out.textContent=`Carga automática ${i+1} de ${botones.length}: ${nombre}…`;
       if(verificar){ const d=await verificarNuevosPend(btn,true); if(!d){ manual.push(`${nombre}: no se pudo verificar`); continue; } if(!(d.nuevos>0&&d.existentes>0)) continue; }
-      const r=await importarWeb(imp,undefined,true);
+      const r=await importarWeb(imp);
       if(r.ok){ cargadas++; nuevos+=r.ins; } else manual.push(`${nombre}: ${r.motivo}`);
     }
     out.style.color=manual.length?'#f97316':'#16a34a';
@@ -2655,7 +2655,7 @@ async function verificarNuevosPend(btn,enCola=false){
   finally{ btn.disabled=false; }
 }
 // ── Web: importar una hoja del repositorio directamente a Supabase, por lotes ──────────────────
-let _mpiosWeb=null;
+
 async function postJson(accion,datos){
   const resp=await fetch(API+'?action='+accion,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(datos)});
   const raw=await resp.text(); let d; try{ d=JSON.parse(raw); }catch{ throw new Error(`El servidor respondió ${resp.status} (${raw.replace(/\s+/g,' ').slice(0,80)}). Puede haber superado el tiempo máximo; lo ya escrito queda guardado y puedes reanudar.`); }
@@ -2672,109 +2672,64 @@ async function postGz(accion,datos){
   if(d.ok===false) throw new Error(d.error||'Error');
   return d;
 }
-// fuente = null → hoja del repositorio de Drive (la lee el servidor); {buffer} → archivo subido (lo lee el navegador).
-// auto=true: importa sin confirmar si la configuración es fiable; devuelve {ok,ins,motivo}.
-function importarWeb(btn,fuente,auto=false){
-  const tr=btn.closest('tr'); const ya=tr.nextElementSibling;
+// Carga automática de una encuesta que ya existe: usa la configuración de la carga anterior, sin preguntar nada.
+// Si esa configuración no se puede confirmar, no carga y queda para hacerla a mano («Importar…» abre los pasos).
+// Devuelve {ok,ins,motivo}.
+function importarWeb(btn){
+  const tr=btn.closest('tr'), ya=tr.nextElementSibling;
   if(ya&&ya.classList.contains('imp-panel')){
     if(ya._ocupado) return Promise.resolve({ok:false,motivo:'ya se está importando'});
-    ya.remove(); if(!auto) return;
+    ya.remove();
   }
   let terminar; const fin=new Promise(r=>{ terminar=r; });
-  const p=document.createElement('tr'); p.className='imp-panel';
+  const p=document.createElement('tr'); p.className='imp-panel'; p._ocupado=true;
   p.innerHTML=`<td colspan="${tr.children.length}" style="background:rgba(59,130,246,.06);padding:14px;white-space:normal;">
-    <div class="ip-estado" style="font-size:13px;"><div class="spinner" style="margin:4px 0;"></div> Analizando una muestra de la hoja…</div>
-    <div class="ip-cfg" style="margin-top:10px;display:none;gap:14px;flex-wrap:wrap;align-items:center;font-size:12px;">
-      <label>Municipio por defecto <input class="ip-mpio" list="dl-mpios" placeholder="(ninguno)" style="min-width:230px;"></label>
-      <label><input type="checkbox" class="ip-auto"> Tomar el municipio del nombre del adset</label>
-      <label><input type="checkbox" class="ip-regla"> Subregión = primer segmento del adset</label>
-      <button class="btn btn-outline btn-sm ip-prob">Actualizar vista previa</button>
-    </div>
-    <div class="ip-acc" style="margin-top:12px;display:none;gap:10px;align-items:center;">
-      <button class="btn btn-primary btn-sm ip-go">Importar</button><span class="ip-prog" style="font-size:12px;color:var(--muted);"></span>
-    </div></td>`;
+    <div class="ip-estado" style="font-size:13px;"><div class="spinner" style="margin:4px 0;"></div> Comprobando la configuración de la carga anterior…</div>
+    <div class="ip-prog" style="font-size:12px;color:var(--muted);margin-top:6px;"></div>
+    <button class="btn btn-primary btn-sm ip-go" style="display:none;margin-top:8px;">Reanudar</button></td>`;
   tr.after(p);
   avanzarWeb(5,tr);
-  const E=s=>p.querySelector(s), est=E('.ip-estado'), n=x=>Number(x||0).toLocaleString('es-CO');
+  const E=s=>p.querySelector(s), est=E('.ip-estado'), prog=E('.ip-prog'), go=E('.ip-go'), n=x=>Number(x||0).toLocaleString('es-CO');
   const datos={ref:btn.dataset.ref,hoja:btn.dataset.hoja,archivo:btn.dataset.archivo};
-  const muestra=async(config)=>{
-    if(!fuente) return postJson(config?'importar_probar':'importar_preview',config?{...datos,config}:datos);
-    const r=await XLSXWEB.leerFilas(fuente.buffer,datos.hoja,0,3000);
-    return postGz('importar_muestra',{archivo:datos.archivo,hoja:datos.hoja,encabezados:r.encabezados,filas:r.filas,config:config||null});
-  };
-  const lote=async(config,tamL)=>{
-    if(!fuente) return postJson('importar_lote',{...datos,config,desde:estado.desde,import_id:estado.importId,null_meta:estado.nullMeta,tam:tamL});
-    const r=await XLSXWEB.leerFilas(fuente.buffer,datos.hoja,estado.desde,tamL);
-    return postGz('importar_filas',{archivo:datos.archivo,hoja:datos.hoja,config,import_id:estado.importId,null_meta:estado.nullMeta,desde:estado.desde,encabezados:r.encabezados,filas:r.filas,hay_mas:r.hayMas});
-  };
-  let cfg=null, previaId=null; const estado={desde:0,importId:null,nullMeta:0,ins:0,dup:0,proc:0,cfg:null};
-  const leerCfg=()=>{
-    const t=E('.ip-mpio').value.trim(), m=t.match(/\((\d{5})\)\s*$/);
-    const md=m?(_mpiosWeb.find(x=>x.id===m[1])||null):null;
-    return {extracciones:E('.ip-regla').checked?[{from:'adset_name',delimiter:'_',position:0,target:'subregion'}]:[],
-            autoGeo:E('.ip-auto').checked?(cfg&&cfg.autoGeo||{levels:['municipio'],source:'adset_name'}):null,
-            heredaDe:previaId,
-            mpioDefault:md?{id:md.id,nombre:md.nombre,departamento:md.departamento}:null};
-  };
-  const pintaCfg=c=>{
-    E('.ip-regla').checked=!!(c.extracciones&&c.extracciones.length); E('.ip-auto').checked=!!c.autoGeo;
-    E('.ip-mpio').value=c.mpioDefault?`${c.mpioDefault.nombre} — ${c.mpioDefault.departamento} (${c.mpioDefault.id})`:'';
-  };
-  const resumen=(d,extra)=>{
-    est.style.color=''; est.innerHTML=`<b>Vista previa</b> (primeras ${n(d.muestra)} filas): <b style="color:#16a34a">${n(d.nuevas)} nuevas</b> · ${n(d.ya_estan)} ya están${d.sin_ids_meta?` · ${n(d.sin_ids_meta)} sin ids de Meta (se omiten)`:''}<br>
-      Con municipio <b>${d.con_municipio_pct}%</b> · con departamento ${d.con_depto_pct}% · con sexo ${d.con_sexo_pct}% · con edad ${d.con_edad_pct}%${d.preguntas?` · ${d.preguntas} pregunta(s) de encuesta`:''}
-      ${extra||''}`;
-  };
-  (async()=>{
-    try{
-      if(!_mpiosWeb){ _mpiosWeb=(await postJson('geo_municipios',{})).municipios;
-        if(!document.getElementById('dl-mpios')){ const dl=document.createElement('datalist'); dl.id='dl-mpios';
-          dl.innerHTML=_mpiosWeb.map(m=>`<option value="${h(m.nombre)} — ${h(m.departamento)} (${m.id})">`).join(''); document.body.appendChild(dl); } }
-      const d=await muestra(null); cfg=d.config; previaId=d.previa_id||null; pintaCfg(cfg);
-      resumen(d,d.tiene_carga_previa
-        ?`<div style="margin-top:6px;color:var(--muted);">La configuración se tomó de la carga anterior de esta misma hoja y reproduce su ubicación en un <b>${d.coincidencia}%</b>. Revísala si cambió el contenido.</div>`
-        :`<div style="margin-top:6px;color:#f97316;">Hoja sin carga previa: se usa la configuración estándar. Revisa el porcentaje con municipio y elige un municipio por defecto si hace falta.</div>`);
-      E('.ip-cfg').style.display='flex'; E('.ip-acc').style.display='flex';
-      E('.ip-go').textContent=`Importar ${n(btn.dataset.filas)} filas`;
-      avanzarWeb(5,tr);   // la vista previa ya tiene su alto final: deja a la vista el botón de importar
-      if(!auto) return;
-      const motivo=!d.tiene_carga_previa?'no se reconoce como una encuesta ya cargada'
-        :d.con_mapeo?'tiene mapeo de candidatos: cárgala desde la versión local'
-        :d.coincidencia==null||d.coincidencia<95?`no se pudo confirmar la configuración de ubicación (coincidencia ${d.coincidencia==null?'sin datos':d.coincidencia+'%'})`:null;
-      if(motivo){ terminar({ok:false,motivo}); return; }
-      E('.ip-go').onclick();
-    }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; terminar({ok:false,motivo:e.message}); }
-  })();
-  E('.ip-prob').onclick=async()=>{
-    const b=E('.ip-prob'); b.disabled=true; b.textContent='Calculando…';
-    try{ const d=await muestra(leerCfg()); resumen(d); }catch(e){ est.style.color='var(--red)'; est.textContent=e.message; }
-    b.disabled=false; b.textContent='Actualizar vista previa';
-  };
-  E('.ip-go').onclick=async()=>{
-    const go=E('.ip-go'), prog=E('.ip-prog'); go.disabled=true; p._ocupado=true; prog.style.color='var(--muted)';
-    E('.ip-prob').disabled=true; const cfgFija=estado.cfg||(estado.cfg=leerCfg());
+  const estado={desde:0,importId:null,nullMeta:0,ins:0,dup:0,proc:0,cfg:null};
+  const cargar=async()=>{
+    go.style.display='none'; p._ocupado=true; prog.style.color='var(--muted)';
+    est.style.color=''; est.textContent='Encuesta ya cargada: se importan los registros nuevos con la configuración anterior.';
     let tam=2500;
     try{
       for(;;){
-        go.textContent='Importando…'; const t=Date.now();
-        let d;
-        for(;;){ try{ d=await lote(cfgFija,tam); break; }catch(e){ if(e.status===413&&tam>200){ tam=Math.max(200,Math.floor(tam/2)); continue; } throw e; } }
+        const t=Date.now(); let d;
+        for(;;){
+          try{ d=await postJson('importar_lote',{...datos,config:estado.cfg,desde:estado.desde,import_id:estado.importId,null_meta:estado.nullMeta,tam}); break; }
+          catch(e){ if(e.status===413&&tam>200){ tam=Math.max(200,Math.floor(tam/2)); continue; } throw e; }
+        }
         estado.importId=d.import_id; estado.desde=d.siguiente; estado.nullMeta=d.null_meta;
         estado.ins+=d.lote.insertadas; estado.dup+=d.lote.duplicadas; estado.proc+=d.lote.procesadas;
         prog.innerHTML=`Fila ${n(estado.desde)} de ${n(btn.dataset.filas)} · <b style="color:#16a34a">${n(estado.ins)} nuevos</b> · ${n(estado.dup)} duplicados`;
         const seg=(Date.now()-t)/1000; tam=Math.round(Math.min(6000,Math.max(500,seg>35?tam*0.6:seg<15?tam*1.4:tam)));
         if(!d.hay_mas) break;
       }
-      est.style.color='#16a34a'; est.innerHTML=`<b>Importación terminada</b> (import #${estado.importId}): ${n(estado.proc)} filas procesadas · ${n(estado.ins)} nuevos · ${n(estado.dup)} duplicados.
-        <div style="color:var(--muted);margin-top:4px;">Segmentación y Analítica pueden tardar más en su primera consulta hasta que se recalcule la caché de la nube.</div>`;
-      go.textContent='Listo'; p._ocupado=false; E('.ip-cfg').style.display='none'; loadLogs(); if(!auto) recargarPendientes();
+      est.style.color='#16a34a'; est.innerHTML=`<b>Importación terminada</b> (import #${estado.importId}): ${n(estado.proc)} filas procesadas · ${n(estado.ins)} nuevos · ${n(estado.dup)} duplicados.`;
+      p._ocupado=false; loadLogs(); loadStats();
       terminar({ok:true,ins:estado.ins});
     }catch(e){
       terminar({ok:false,motivo:e.message});
-      prog.style.color='var(--red)'; prog.textContent=e.message; go.disabled=false; p._ocupado=false;
-      go.textContent=estado.importId?`Reanudar desde la fila ${n(estado.desde)}`:'Reintentar';
+      prog.style.color='var(--red)'; prog.textContent=e.message; p._ocupado=false;
+      go.textContent=estado.importId?`Reanudar desde la fila ${n(estado.desde)}`:'Reintentar'; go.style.display='';
     }
   };
+  go.onclick=cargar;
+  (async()=>{
+    try{
+      const d=await postJson('importar_preview',datos);
+      const motivo=!d.tiene_carga_previa?'no se reconoce como una encuesta ya cargada'
+        :d.con_mapeo?'tiene mapeo de candidatos: se carga desde la versión local'
+        :d.coincidencia==null||d.coincidencia<95?'no se puede aplicar la configuración anterior: cárgala a mano con «Importar…»':null;
+      if(motivo){ p.remove(); terminar({ok:false,motivo}); return; }
+      estado.cfg={...d.config,heredaDe:d.previa_id||null};
+      await cargar();
+    }catch(e){ p.remove(); terminar({ok:false,motivo:e.message}); }
+  })();
   return fin;
 }
 let nubeTimer=null;
