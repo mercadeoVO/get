@@ -205,6 +205,69 @@ export async function cerrarImportacion(importId, { nullMeta = 0 } = {}) {
   } catch (e) { await cli.query('ROLLBACK').catch(() => {}); throw e; } finally { cli.release(); }
 }
 
+/** Clasificación electoral elegida en el asistente (port del `electoral_ctx` de leads_importer.php). */
+export async function marcarElectoral(importId, e) {
+  await query(`UPDATE ${T}.import_log SET tipo = 'electoral', tipo_encuesta = $2, lista_eleccion = $3, nivel_eleccion = $4 WHERE id = $1`,
+    [importId, String(e.tipo_encuesta), e.tipo_eleccion_sel ? String(e.tipo_eleccion_sel).toUpperCase() : null, e.nivel || null]);
+}
+
+/** Al terminar la carga: una fila por pregunta × candidato con las respuestas de ESTA importación. Repetible sin duplicar. */
+export async function guardarConteosElectorales(importId, e, refs) {
+  const columnas = Object.entries(e.col_meta || {}).filter(([, m]) => m && m.pregunta);
+  if (!columnas.length) return 0;
+  const { preguntas } = await registrarPreguntasSueltas(columnas.map(([, m]) => normalizarPregunta(String(m.pregunta))), refs);
+  const cli = await getPool().connect();
+  let filas = 0;
+  try {
+    await cli.query('BEGIN'); await cli.query('SELECT pg_advisory_xact_lock($1)', [LOCK]);
+    await cli.query(`DELETE FROM ${T}.import_electoral WHERE import_id = $1`, [importId]);
+    const lista = e.tipo_eleccion_sel ? String(e.tipo_eleccion_sel).toUpperCase() : null;
+    const part = lista ? (await cli.query(`SELECT id_participacion FROM ${T}.dim_participacion WHERE tipo_eleccion = $1 LIMIT 1`, [lista])).rows[0]?.id_participacion ?? null : null;
+    let id = Number((await cli.query(`SELECT COALESCE(MAX(id),0) AS m FROM ${T}.import_electoral`)).rows[0].m);
+    for (const [clave, m] of columnas) {
+      const pid = preguntas.get(normalizarPregunta(String(m.pregunta))); if (!pid) continue;
+      await cli.query(`UPDATE ${T}.import_log_leads_preguntas SET es_electoral = 1 WHERE id = $1`, [pid]);
+      const r = await cli.query(`SELECT r.respuesta, COUNT(*)::int AS n FROM ${T}.import_log_leads_respuestas r
+        JOIN ${T}.import_log_leads l ON l.id_lead = r.lead_id WHERE l.import_id = $1 AND r.pregunta_id = $2 GROUP BY r.respuesta`, [importId, pid]);
+      const porResp = new Map(r.rows.map((x) => [x.respuesta, x.n]));
+      const porCand = new Map(), vistas = new Set();
+      for (const [valor, info] of Object.entries((e.value_maps || {})[clave] || {})) {
+        const cand = Number(info?.candidato_id), v = normalizarRespuesta(valor);
+        if (!(cand > 0) || vistas.has(v)) continue; vistas.add(v);
+        porCand.set(cand, (porCand.get(cand) || 0) + (porResp.get(v) || 0));
+      }
+      for (const [cand, total] of porCand) {
+        await cli.query(`INSERT INTO ${T}.import_electoral (id, import_id, id_participacion, electoral_objetivo, pregunta, id_candidato, total_respuestas, creado_en)
+          VALUES ($1,$2,$3,$4,$5,$6,$7, now() AT TIME ZONE 'America/Bogota')`, [++id, importId, part, String(m.field || 'general').slice(0, 60), String(m.pregunta).slice(0, 500), cand, total]);
+        filas++;
+      }
+    }
+    await cli.query('COMMIT'); return filas;
+  } catch (err) { await cli.query('ROLLBACK').catch(() => {}); throw err; } finally { cli.release(); }
+}
+
+/** Alta rápida desde el paso «Electoral»: candidato (y su candidatura) o partido. */
+export async function crearCatalogoElectoral(tabla, datos) {
+  const cli = await getPool().connect();
+  try {
+    await cli.query('BEGIN'); await cli.query('SELECT pg_advisory_xact_lock($1)', [LOCK]);
+    const col = tabla === 'partido' ? ['dim_partido', 'id_partido', 'nombre_partido'] : ['dim_candidato', 'id_candidato', 'nombre_completo'];
+    const ya = (await cli.query(`SELECT ${col[1]} AS id, ${col[2]} AS nombre FROM ${T}.${col[0]} WHERE lower(${col[2]}) = lower($1) LIMIT 1`, [datos.nombre])).rows[0];
+    if (ya) { await cli.query('COMMIT'); return { ...ya, existing: true }; }
+    const id = Number((await cli.query(`SELECT COALESCE(MAX(${col[1]}),0) AS m FROM ${T}.${col[0]}`)).rows[0].m) + 1;
+    if (tabla === 'partido') await cli.query(`INSERT INTO ${T}.dim_partido (id_partido, nombre_partido, sigla, activo) VALUES ($1,$2,$3,1)`, [id, datos.nombre, datos.sigla]);
+    else {
+      const key = lower(datos.nombre).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_');
+      await cli.query(`INSERT INTO ${T}.dim_candidato (id_candidato, nombre_completo, candidato_key, id_partido, espectro) VALUES ($1,$2,$3,$4,$5)`,
+        [id, datos.nombre, key, datos.idPartido, datos.espectro]);
+      const cargo = { PRESIDENCIAL: 'PRESIDENTE', PRESIDENTE: 'PRESIDENTE', TERRITORIAL: 'ALCALDE', ALCALDE: 'ALCALDE', CAMARA: 'REPRESENTANTE', REPRESENTANTE: 'REPRESENTANTE', SENADO: 'SENADO', GOBERNADOR: 'GOBERNADOR' }[datos.tipo];
+      if (cargo && datos.anio) await cli.query(`INSERT INTO ${T}.dim_candidatura (id_candidatura, id_candidato, nombre_corto, cargo, anio_eleccion, vuelta, tipo_eleccion)
+        VALUES ((SELECT COALESCE(MAX(id_candidatura),0)+1 FROM ${T}.dim_candidatura), $1,$2,$3,$4,$5,$6)`, [id, datos.nombre.split(' ')[0], cargo, datos.anio, datos.vuelta, datos.tipo]);
+    }
+    await cli.query('COMMIT'); return { id, nombre: datos.nombre, existing: false };
+  } catch (err) { await cli.query('ROLLBACK').catch(() => {}); throw err; } finally { cli.release(); }
+}
+
 /** Misma transacción y bloqueo que los lotes, para registrar preguntas desde el paso «Temas» (antes de importar). */
 export async function registrarPreguntasSueltas(lista, refs) {
   const cli = await getPool().connect();

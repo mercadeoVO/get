@@ -11,7 +11,7 @@ import { leerColumna as leerColumnaXlsx, leerHojas as leerHojasXlsx, leerFilas a
 import { tiposDeColumna, construirLeads, construirDiccionarioNombres, normalizarPregunta } from './_lib/importar.js';
 import { normalizeLeadId } from './_lib/importar_norm.js';
 import { cargarGeo } from './_lib/importar_geo.js';
-import { cargarReferencias, crearImportacion, escribirLote, cerrarImportacion, registrarPreguntasSueltas } from './_lib/importar_db.js';
+import { cargarReferencias, crearImportacion, escribirLote, cerrarImportacion, registrarPreguntasSueltas, marcarElectoral, guardarConteosElectorales, crearCatalogoElectoral } from './_lib/importar_db.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
 
 const T = 'c98_get';
@@ -420,6 +420,37 @@ export const ACCIONES = {
     let existentes = 0;
     for (let i = 0; i < lista.length; i += 20000) existentes += Number((await queryOne(`SELECT COUNT(*) AS n FROM ${T}.import_log_leads WHERE id = ANY($1::text[])`, [lista.slice(i, i + 20000)])).n);
     return { ok: true, con_id: lista.length, existentes, nuevos: lista.length - existentes };
+  },
+
+  // ── Paso «Electoral» del asistente (port de get_dims, add_candidato y add_partido) ──
+  async get_dims() {
+    const [cand, tipos, porTipo, partidos] = await Promise.all([
+      query(`SELECT c.id_candidato AS id, c.nombre_completo AS nombre, c.id_partido AS partido_id, p.nombre_partido AS partido, p.sigla
+             FROM ${T}.dim_candidato c LEFT JOIN ${T}.dim_partido p ON p.id_partido = c.id_partido ORDER BY c.nombre_completo`),
+      query(`SELECT DISTINCT tipo_eleccion AS tipo, anio_eleccion AS anio FROM ${T}.dim_candidatura WHERE COALESCE(tipo_eleccion,'') <> '' ORDER BY 2 DESC, 1`),
+      query(`SELECT tipo_eleccion AS tipo, id_candidato AS id FROM ${T}.dim_candidatura WHERE tipo_eleccion IS NOT NULL ORDER BY 1`),
+      query(`SELECT id_partido AS id, nombre_partido AS nombre FROM ${T}.dim_partido WHERE activo = 1 ORDER BY nombre_partido`),
+    ]);
+    const candidatos_por_tipo = {};
+    for (const r of porTipo) (candidatos_por_tipo[r.tipo] ||= []).push(Number(r.id));
+    return { ok: true, dims: { dim_candidato: cand, tipos_eleccion: tipos, candidatos_por_tipo, dim_partido: partidos } };
+  },
+
+  async add_candidato({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const nombre = String(body.nombre || '').trim();
+    if (req.method !== 'POST' || !nombre) return { __status: 400, ok: false, error: 'Nombre requerido.' };
+    const r = await crearCatalogoElectoral('candidato', { nombre, idPartido: Number(body.id_partido) || null, espectro: String(body.espectro || '') || null,
+      tipo: String(body.tipo_eleccion || '').toUpperCase() || null, anio: Number(body.anio_eleccion) || null, vuelta: Number(body.vuelta) || 1 });
+    _refs = null;
+    return { ok: true, ...r };
+  },
+
+  async add_partido({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const nombre = String(body.nombre || '').trim();
+    if (req.method !== 'POST' || !nombre) return { __status: 400, ok: false, error: 'Nombre del partido requerido.' };
+    return { ok: true, ...(await crearCatalogoElectoral('partido', { nombre, sigla: String(body.sigla || '').trim() || null })) };
   },
 
   // ── Paso «Temas» del asistente (port de registrar_preguntas, temas_guardar, pregunta_electoral_set y pregunta_editar) ──
@@ -1015,9 +1046,14 @@ async function loteDesdeFilas({ encabezados, filas, hayMas, desde, archivo, hoja
   const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: construirDiccionarioNombres(refs.dicFilas), tipoImport: 'leads',
     extracciones: config.extracciones || [], autoGeo: config.autoGeo || null, mpioDefault: config.mpioDefault || null });
   if (!importId) importId = await crearImportacion({ archivo, hoja, notas: 'Importado desde la web', urlArchivo, heredaDe: Number(config.heredaDe) || null });
+  const electoral = config.electoral?.tipo_encuesta ? config.electoral : null;
+  if (electoral && !importId0) await marcarElectoral(importId, electoral);
   const w = await escribirLote(importId, r.leads, refs, { proc: r.proc, dupFile: r.dupFile });
   nullMeta += r.nullMeta;
-  if (!hayMas) await cerrarImportacion(importId, { nullMeta });
+  if (!hayMas) {
+    await cerrarImportacion(importId, { nullMeta });
+    if (electoral) { await guardarConteosElectorales(importId, electoral, refs); await query(`DELETE FROM ${T}.cache_dims`).catch(() => {}); }
+  }
   const leidas = filas.length;
   return { ok: true, import_id: importId, siguiente: desde + leidas, hay_mas: hayMas, null_meta: nullMeta,
     lote: { leidas, procesadas: r.proc, insertadas: w.ins, duplicadas: r.dupFile + w.dupDb, sin_ids_meta: r.nullMeta, respuestas: w.respuestas, preguntas_nuevas: w.preguntasNuevas }, ms: Date.now() - t0 };

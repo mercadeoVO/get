@@ -608,7 +608,6 @@ const GEO_LEVELS = [
 // ─── Utils ────────────────────────────────────────────────────────────────
 function h(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function goStep(n){
-  if(window.ES_WEB && n===35) n=3;   // el mapeo de candidatos es de la versión local
   // n puede ser 1,2,3,35,4,5 (4=Temas, 5=Confirmar; 35=Electoral, sub-paso entre 3 y 4)
   [1,2,3,35,4,5].forEach(i=>{
     document.getElementById('step-'+i).style.display = i===n?'block':'none';
@@ -1553,6 +1552,12 @@ async function renderStep35(){
 
   if(badge) badge.style.display='none';
 
+  // En la web la vista previa es corta: las respuestas de cada columna electoral se leen de la hoja completa
+  if(window.ES_WEB){
+    try{ await webValoresElectorales(_s35ElectoralCols); }
+    catch(e){ document.getElementById('s35-err').innerHTML=`<div class="alert alert-err">No se pudieron leer todas las respuestas: ${h(e.message)}</div>`; }
+  }
+
   // 4. Renderizar grids
   renderS35ValueGrids();
 }
@@ -1785,7 +1790,7 @@ async function onNcPartidoChange(){
   const nombre = (window.prompt('Nombre del partido nuevo:') || '').trim();
   if(!nombre) return;
   try{
-    const fd = new FormData();
+    const fd = new URLSearchParams();
     fd.append('nombre', nombre);
     const d = await fetch(API+'?action=add_partido', {method:'POST', body:fd}).then(r=>r.json());
     if(!d.ok) throw new Error(d.error || 'Error al guardar el partido');
@@ -1835,7 +1840,7 @@ async function saveNuevoCandidato(){
   btn.disabled = true; btn.textContent = '⏳ Guardando...';
 
   const espectro = document.getElementById('nc-espectro')?.value || '';
-  const fd = new FormData();
+  const fd = new URLSearchParams();
   fd.append('nombre', nombre);
   if(partido)   fd.append('id_partido', partido);
   if(espectro)  fd.append('espectro', espectro);
@@ -1938,7 +1943,6 @@ function goToStepTemas(){
     renderLocCard();
     return;
   }
-  if(window.ES_WEB){ state.electoralCtx=null; openTemasStep(); return; }   // sin paso de candidatos (versión local)
   if(hasElectoralFields() && !state.electoralCtx){
     renderStep35();
     goStep(35);
@@ -2723,7 +2727,7 @@ function importarWeb(btn){
     try{
       const d=await postJson('importar_preview',datos);
       const motivo=!d.tiene_carga_previa?'no se reconoce como una encuesta ya cargada'
-        :d.con_mapeo?'tiene mapeo de candidatos: se carga desde la versión local'
+        :d.con_mapeo?'es electoral: hay que verificar los candidatos con «Importar…»'
         :d.coincidencia==null||d.coincidencia<95?'no se puede aplicar la configuración anterior: cárgala a mano con «Importar…»':null;
       if(motivo){ p.remove(); terminar({ok:false,motivo}); return; }
       estado.cfg={...d.config,heredaDe:d.previa_id||null};
@@ -2916,6 +2920,6 @@ if(window.ES_WEB){   // web: por ahora solo consulta (importar desde la nube lle
   document.querySelector('#log-actions [onclick="confirmResetDB()"]')?.remove();
 }
 </script>
-<script src="importar_web.js?v=2"></script>
+<script src="importar_web.js?v=3"></script>
 </body>
 </html>

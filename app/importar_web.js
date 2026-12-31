@@ -177,6 +177,34 @@ async function importarManual(btn){
 }
 
 // Paso «Confirmar»: importa por lotes con el mapeo elegido
+// Todas las respuestas distintas de las columnas electorales (mismas claves que usa el guardado)
+async function webValoresElectorales(columnas){
+  for(const nombre of state.selectedSheets){
+    const cols=columnas.filter(c=>c.sheetName===nombre).sort((a,b)=>a.col.index-b.col.index);
+    if(!cols.length) continue;
+    const w=hojaWeb(nombre);
+    if(w.fuente.ref){
+      const d=await postJson('importar_valores',{ref:w.fuente.ref,hoja:nombre,headers:cols.map(c=>String(c.col.header))});
+      const listas=Object.values(d.preguntas);   // en el orden de las columnas de la hoja
+      if(listas.length===cols.length) cols.forEach((c,i)=>{ c.values=listas[i].valores.map(v=>v.valor).sort(); });
+    } else {
+      const r=await XLSXWEB.leerFilas(w.fuente.buffer,nombre,0);
+      cols.forEach(c=>{
+        const vistos=new Set();
+        for(const f of r.filas){ const v=String(f[c.col.index]??'').trim(); if(v&&v.toLowerCase()!=='null') vistos.add(v); if(vistos.size>=200) break; }
+        c.values=[...vistos].sort();
+      });
+    }
+  }
+}
+
+// Parte del contexto electoral que corresponde a una hoja
+function electoralDeHoja(nombre){
+  const c=state.electoralCtx; if(!c) return null;
+  const solo=o=>Object.fromEntries(Object.entries(o||{}).filter(([k])=>k.startsWith(nombre+'::')));
+  return {...c,value_maps:solo(c.value_maps),col_meta:solo(c.col_meta)};
+}
+
 async function webConfirmar(){
   const btn=document.getElementById('btn-confirm'), sp=document.getElementById('appr-spinner');
   btn.style.display='none'; sp.style.display='flex';
@@ -192,7 +220,8 @@ async function webConfirmar(){
       const config={mapeo,extracciones:sm.extractions||[],
         autoGeo:state.autoGeo.enabled&&state.autoGeo.levels.length?{levels:state.autoGeo.levels,source:state.autoGeo.source}:null,
         mpioDefault:sheetManualMunicipio(sm)||null,
-        heredaDe:state.web.sugerido[nombre]?.previa_id||null};
+        heredaDe:state.web.sugerido[nombre]?.previa_id||null,
+        electoral:electoralDeHoja(nombre)};
       const r=await webImportarHoja(nombre,config,
         e=>aviso('appr-result','info',`Importando «${h(nombre)}»… fila ${nf(e.desde)} · ${nf(e.ins)} nuevos`));
       hechas.push(`<b>«${h(nombre)}»</b> (import #${r.importId}): ${nf(r.proc)} filas procesadas · ${nf(r.ins)} nuevos · ${nf(r.dup)} duplicados.`);
