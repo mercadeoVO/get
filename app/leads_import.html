@@ -608,6 +608,7 @@ const GEO_LEVELS = [
 // ─── Utils ────────────────────────────────────────────────────────────────
 function h(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function goStep(n){
+  if(window.ES_WEB && (n===4||n===35)) n=3;
   // n puede ser 1,2,3,35,4,5 (4=Temas, 5=Confirmar; 35=Electoral, sub-paso entre 3 y 4)
   [1,2,3,35,4,5].forEach(i=>{
     document.getElementById('step-'+i).style.display = i===n?'block':'none';
@@ -687,7 +688,7 @@ function setFile(f){
   document.getElementById('file-name').textContent=f.name;
   document.getElementById('file-size').textContent=(f.size/1024).toFixed(0)+' KB';
   document.getElementById('file-info').style.display='block';
-  if(window.ES_WEB){ document.getElementById('web-hojas')?.remove(); document.getElementById('upload-progress').style.width='0%'; avanzarWeb(1); }
+  if(window.ES_WEB){ document.getElementById('upload-progress').style.width='0%'; }
 }
 
 document.getElementById('btn-upload').addEventListener('click',async()=>{
@@ -721,31 +722,6 @@ document.getElementById('btn-upload').addEventListener('click',async()=>{
     btn.disabled=false; btn.textContent='Analizar archivo →';
   }
 });
-
-// ─── Web: el navegador lee el Excel y envía solo las filas (comprimidas) ────────────────────────
-async function webAnalizarArchivo(){
-  const btn=document.getElementById('btn-upload'), err=document.getElementById('s1-err'), pr=document.getElementById('upload-progress');
-  err.innerHTML=''; btn.disabled=true; btn.textContent='Leyendo el archivo…'; pr.style.width='30%';
-  try{
-    const f=state.file;
-    if(!/\.(xlsx|xlsm)$/i.test(f.name)) throw new Error('En la web solo se pueden subir archivos .xlsx o .xlsm. Para .xls, .csv u .ods usa la versión local (http://localhost/get/).');
-    if(!window.XLSXWEB) window.XLSXWEB=await import('./xlsx_lib.js')   // si aún no llegó, se espera
-      .catch(e=>{ throw new Error(`No se pudo cargar el lector de Excel (${e.message}). Recarga la página con Ctrl+F5.`); });
-    const buffer=await f.arrayBuffer(); pr.style.width='60%';
-    const hojas=await XLSXWEB.leerHojas(buffer); pr.style.width='100%';
-    let card=document.getElementById('web-hojas'); if(!card){ card=document.createElement('div'); card.className='card'; card.id='web-hojas'; document.getElementById('s1-err').closest('.card').after(card); }
-    const n=x=>Number(x||0).toLocaleString('es-CO');
-    card.innerHTML=`<div class="card-title">Hojas de «${h(f.name)}»</div>
-      <p style="color:var(--muted);font-size:12px;margin:0 0 10px;">El archivo se lee en tu navegador; al servidor solo viajan las filas, comprimidas. Las hojas con estructura de Meta Ads se pueden importar.</p>
-      <div style="overflow-x:hidden;"><table class="log-table" style="width:100%;table-layout:fixed;white-space:normal;"><thead><tr><th>Hoja</th><th>Filas</th><th></th></tr></thead><tbody>${
-      hojas.map(x=>{ const es=XLSXWEB.esEstructuraEncuesta(x.encabezado);
-        return `<tr><td style="word-break:break-word;">${h(x.hoja)}${es?'':' <span style="color:var(--muted);font-size:11px;">(sin estructura de Meta Ads)</span>'}</td><td>${n(x.filas)}</td>
-        <td>${es&&x.filas>0?`<button class="btn btn-primary btn-sm" data-hoja="${h(x.hoja)}" data-archivo="${h(f.name)}" data-filas="${x.filas}" onclick="importarWeb(this,{buffer:window._bufWeb})">Importar…</button>`:''}</td></tr>`; }).join('')}</tbody></table></div>`;
-    window._bufWeb=buffer;
-    avanzarWeb(2,card);
-  }catch(e){ err.innerHTML=`<div class="alert alert-err">${ic('x')} ${h(e.message)}</div>`; pr.style.width='0%'; }
-  finally{ btn.disabled=false; btn.textContent='Analizar archivo →'; }
-}
 
 // ─── Step 2: Sheet selection ────────────────────────────────────────────────
 // Hoja ya cargada: ¿trae registros que todavía no están en la BD?
@@ -837,6 +813,7 @@ function toggleAllSheets(){
 
 // ─── Step 2 → 3: Load and init per-sheet mappings ─────────────────────────
 async function loadPreviewAndGoS3(){
+  if(window.ES_WEB && !(await webAntesDeMapear())) return;   // las ya cargadas se cargan solas, sin mapear
   const btn=document.getElementById('s2-cont');
   btn.disabled=true; btn.textContent='Analizando columnas...';
 
@@ -867,9 +844,15 @@ async function loadPreviewAndGoS3(){
 async function loadSheetMapping(sheetName){
   const sm=state.sheetMappings[sheetName];
   if(sm.loaded) return;
-  const fd=new FormData(); fd.append('temp_id',state.tempId); fd.append('sheet',sheetName);
-  const d=await fetch(API+'?action=preview',{method:'POST',body:fd}).then(r=>r.json());
-  if(!d.ok) throw new Error(d.error);
+  let d;
+  if(window.ES_WEB){
+    d=await webColumnas(sheetName);
+    sm.extractions=(state.web.sugerido[sheetName]?.config?.extracciones||[]).map(x=>({...x}));
+  }else{
+    const fd=new FormData(); fd.append('temp_id',state.tempId); fd.append('sheet',sheetName);
+    d=await fetch(API+'?action=preview',{method:'POST',body:fd}).then(r=>r.json());
+    if(!d.ok) throw new Error(d.error);
+  }
   sm.columns=d.columns; sm.previewData=d.preview; sm.loaded=true;
   // Init actions: columna 0 es lead_id (FIXED_TYPES) — oculta del mapping.
   // Las demás: auto-mapeadas por tipo detectado.
@@ -1086,7 +1069,7 @@ const MPIO_PRINCIPALES=['11001','05001','76001','08001','13001','68001','54001',
 async function ensureMunicipios(){
   if(state.municipios) return state.municipios;
   try{
-    const d=await fetch(API+'?action=municipios_lista').then(r=>r.json());
+    const d=await fetch(API+'?action='+(window.ES_WEB?'geo_municipios':'municipios_lista')).then(r=>r.json());
     state.municipios = d.ok ? d.municipios : [];
   }catch{ state.municipios = []; }
   return state.municipios;
@@ -1955,6 +1938,7 @@ function goToStepTemas(){
     renderLocCard();
     return;
   }
+  if(window.ES_WEB){ state.electoralCtx=null; goToStep5(); return; }   // temas y candidatos: después / en local
   if(hasElectoralFields() && !state.electoralCtx){
     renderStep35();
     goStep(35);
@@ -2305,6 +2289,7 @@ document.getElementById('btn-confirm').addEventListener('click', async()=>{
   const btn=document.getElementById('btn-confirm');
   // Guardia: bloquear si hay hojas pendientes (por si el disabled fue ignorado por caché)
   if(btn.disabled) return;
+  if(window.ES_WEB) return webConfirmar();
   btn.style.display='none';
   document.getElementById('appr-spinner').style.display='flex';
 
@@ -2624,7 +2609,7 @@ async function recargarPendientes(){
   }catch{ /* silencioso: el usuario puede pulsar «Revisar repositorio» */ }
 }
 // Web: lee el archivo de Drive desde Vercel y cuenta cuántos registros de la hoja no están aún en Supabase.
-const cargaAutomatica=()=>document.getElementById('pend-auto').checked;
+const cargaAutomatica=()=>localStorage.getItem('pendAuto')!=='0';   // marcada salvo que la apaguen
 let _colaAuto=Promise.resolve();
 // Carga automática, una hoja a la vez: verifica (si hace falta) y, si hay nuevos en una encuesta ya cargada, la importa.
 // Lo que no sea seguro (configuración dudosa, electoral) queda abierto para revisarlo a mano.
@@ -2866,7 +2851,7 @@ function renderPendientes(d){
       <td style="font-size:12px;color:var(--muted)">${fecha(p.modificado)}</td>
       <td style="font-size:11px;color:var(--muted);word-break:break-word;" title="${h(p.ruta)}">${h(p.ruta.replace(/[^/]*$/,''))}</td>
       ${d.importable?`<td><a class="btn btn-primary btn-sm" href="leads_import.html?drive=${encodeURIComponent(p.ref)}&hoja=${encodeURIComponent(p.hoja)}">Importar →</a></td>`
-        :`<td style="white-space:normal;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}"${p.cambiada?' data-cambiada="1"':''} onclick="verificarNuevosPend(this)">Verificar nuevos</button> <button class="btn btn-primary btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" data-archivo="${h(p.archivo)}" data-filas="${p.filas}" onclick="importarWeb(this)">Importar…</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
+        :`<td style="white-space:normal;"><button class="btn btn-outline btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}"${p.cambiada?' data-cambiada="1"':''} onclick="verificarNuevosPend(this)">Verificar nuevos</button> <button class="btn btn-primary btn-sm" data-ref="${h(p.ref)}" data-hoja="${h(p.hoja)}" data-archivo="${h(p.archivo)}" data-filas="${p.filas}" onclick="importarManual(this)">Importar…</button><div class="vn-res" style="font-size:11px;margin-top:4px;"></div></td>`}
     </tr>`).join('');
   const tabla=d.pendientes.length
     ?`<div style="overflow-x:hidden;overflow-y:auto;max-height:480px;"><table class="log-table pend-tabla" style="width:100%;table-layout:fixed;white-space:normal;">
@@ -2962,11 +2947,13 @@ loadTemasPendientesCount();
 <script>
 if(window.ES_WEB){   // web: por ahora solo consulta (importar desde la nube llega por fases)
   document.getElementById('step-1').insertAdjacentHTML('afterbegin',`<div class="card" id="aviso-solo-local" style="border:1px solid rgba(249,115,22,.5);margin:0 0 16px;"><b>Versión web: importar hojas del repositorio de Drive.</b>
-  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">Pulsa «Revisar repositorio» para ver qué hojas están pendientes o cambiaron; «Verificar nuevos» cuenta los registros nuevos y «Importar…» los carga directo a la nube (solo administradores). También puedes <b>subir un .xlsx</b> desde aquí. El mapeo manual de columnas, los temas y las encuestas electorales siguen haciéndose en <code>http://localhost/get/</code>.</p></div>`);
+  <p style="margin:6px 0 0;color:var(--muted);font-size:13px;">«Importar…» (o <b>subir un .xlsx</b>) abre los pasos de Hojas, Columnas y Confirmar; las encuestas ya cargadas suben solas sus registros nuevos (solo administradores). Los temas se revisan después en «Temas pendientes»; el mapeo de candidatos sigue en <code>http://localhost/get/</code>.</p></div>`);
   import('./xlsx_lib.js').then(m=>{ window.XLSXWEB=m; }).catch(()=>{});
   const up=document.querySelector('#step-1 .card .drop-zone'); if(up){ const t=up.closest('.card').querySelector('.card-title'); if(t) t.textContent='Subir archivo Excel de Meta Ads (.xlsx)'; }
   const cn=document.getElementById('card-nube'); if(cn) cn.style.display='none';
+  const vt=document.querySelector('#step-5 [onclick="goStep(4)"]'); if(vt) vt.textContent='← Revisar columnas';
 }
 </script>
+<script src="importar_web.js?v=1"></script>
 </body>
 </html>

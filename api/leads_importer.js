@@ -9,6 +9,7 @@ import { requireUser } from './_lib/auth.js';
 import { driveConfigurado, descargar as descargarDrive, listarArbol as listarArbolDrive } from './_lib/drive.js';
 import { leerColumna as leerColumnaXlsx, leerHojas as leerHojasXlsx, leerFilas as leerFilasXlsx, esEstructuraEncuesta } from './_lib/xlsx.js';
 import { tiposDeColumna, construirLeads, construirDiccionarioNombres } from './_lib/importar.js';
+import { normalizeLeadId } from './_lib/importar_norm.js';
 import { cargarGeo } from './_lib/importar_geo.js';
 import { cargarReferencias, crearImportacion, escribirLote, cerrarImportacion } from './_lib/importar_db.js';
 import { buildSegmentWhere, SEGMENT_GEO_NIVELES, ORDEN_EDAD, catQuery, ci } from './_lib/segment.js';
@@ -383,6 +384,29 @@ export const ACCIONES = {
 
   // ── Importar desde la web (fase 3): solo administradores. Lee la hoja de Drive y la escribe en Supabase por lotes. ──
   // Municipios para elegir el «municipio por defecto» de la hoja.
+  // Columnas y primeras filas de una hoja, para el paso «Columnas» del asistente (equivale a 'preview' del PHP).
+  async importar_columnas({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    let { encabezados, filas } = body;
+    if (body.ref) {
+      if (!driveConfigurado()) return { __status: 503, ok: false, error: 'Drive no está configurado en la web.' };
+      ({ encabezados, filas } = await leerFilasXlsx((await descargarCacheado(body.ref)).buffer, body.hoja, 0, 20));
+    }
+    if (!Array.isArray(encabezados) || !encabezados.length) return { __status: 400, ok: false, error: 'La hoja está vacía.' };
+    const tipos = tiposDeColumna(encabezados);
+    const columns = encabezados.map((h, i) => { const t = h !== null && String(h).trim() !== '' ? String(h) : null; return { index: i, header: t, type: tipos[i] ?? '__skip', auto: true }; });
+    return { ok: true, columns, preview: (filas || []).slice(0, 20) };
+  },
+
+  // Cuántos de estos ids de lead ya están guardados (archivo subido; las hojas de Drive usan hoja_nuevos_drive).
+  async contar_ids({ body, req }) {
+    const no = soloAdmin(req); if (no) return no;
+    const lista = [...new Set((body.ids || []).map((v) => normalizeLeadId(v)).filter(Boolean))];
+    let existentes = 0;
+    for (let i = 0; i < lista.length; i += 20000) existentes += Number((await queryOne(`SELECT COUNT(*) AS n FROM ${T}.import_log_leads WHERE id = ANY($1::text[])`, [lista.slice(i, i + 20000)])).n);
+    return { ok: true, con_id: lista.length, existentes, nuevos: lista.length - existentes };
+  },
+
   async geo_municipios() {
     const g = await cargarGeo();
     return { ok: true, municipios: g.mun.map((m) => ({ id: m.id, nombre: m.nombre, departamento: g.depPorId.get(m.id_departamento)?.nombre || '' })) };
@@ -868,11 +892,21 @@ async function previewDesdeFilas({ encabezados, filas, archivo, hoja, config }) 
     preguntas: tipos.filter((t) => t === '__eav').length, ms: Date.now() - t0 };
 }
 
+// Mapeo elegido en el paso «Columnas»: {índice: campo | '__eav' | '__skip'}. Las columnas fijas de Meta no cambian.
+const DESTINOS = new Set(['__eav', '__skip', 'nombre', 'email', 'telefono', 'sexo', 'rango_edad', 'estrato', 'afiliacion_politica', 'nivel_educativo',
+  'geo_departamento', 'subregion', 'municipio', 'zona', 'comuna_localidad', 'barrio', 'intencion_voto', 'simpatia_partido', 'conocimiento_candidato',
+  'evaluacion_candidato', 'participacion_electoral', 'imagen_candidato']);
+const FIJAS = new Set(['lead_id', 'created_time', 'ad_id', 'ad_name', 'adset_id', 'adset_name', 'campaign_id', 'campaign_name', 'form_id', 'form_name', 'is_organic', 'platform']);
+function aplicarMapeo(tipos, mapeo) {
+  if (!mapeo) return tipos;
+  return tipos.map((t, i) => (!FIJAS.has(t) && DESTINOS.has(mapeo[i]) ? mapeo[i] : t));
+}
+
 // Escribe un lote ya leído (Drive o archivo subido).
 async function loteDesdeFilas({ encabezados, filas, hayMas, desde, archivo, hoja, config = {}, urlArchivo, import_id: importId0 = null, null_meta: nullMeta0 = 0 }) {
   const t0 = Date.now();
   let importId = importId0, nullMeta = Number(nullMeta0);
-  const tipos = tiposDeColumna(encabezados);
+  const tipos = aplicarMapeo(tiposDeColumna(encabezados), config.mapeo);
   const geo = await cargarGeo(); const refs = await referencias();
   const r = construirLeads(encabezados, filas, tipos, { geo, dicNombres: construirDiccionarioNombres(refs.dicFilas), tipoImport: 'leads',
     extracciones: config.extracciones || [], autoGeo: config.autoGeo || null, mpioDefault: config.mpioDefault || null });
